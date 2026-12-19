@@ -1,0 +1,1807 @@
+iPhone-да кнопкалар сезбей қалуының **3 басты себебі** бар:
+1. **iOS Safari-де `pointerdown` + `setPointerCapture` және Web Audio** кейде қате беріп, бүкіл JS-ті тоқтатып тастайды.
+2. **Егер `gsap` немесе `Three.js` интернеттен баяу жүктелсе** (немесе жарнама блоктағыш бұғаттаса), код 1-жолда-ақ тоқтап, **бірде-бір кнопка істемей қалады**.
+3. **Маңызды:** Егер файлды Telegram / WhatsApp / «Файлы» ішінен тікелей ашсаң — **iPhone онда JavaScript-ті өшіріп тастайды!** Сондықтан тек **Safari / Chrome** браузерінде **Netlify Drop немесе GitHub Pages сілтемесімен** ашу керек.
+
+Төмендегі **iPhone-ға толық жөнделген** нұсқада:
+* `touchstart / touchend / touchcancel` нағыз **iOS multi-touch** қолдауы (Бір саусақпен `GAS`, екіншісімен `CLU` немесе `◀/▶` қатар басылады!).
+* `gsap` жүктелмесе де ойын тоқтап қалмайтын **қорғаныс (fallback)**.
+* `AudioContext` қатесі кнопкаларды бұғаттамайтын `try/catch` қорғанысы.
+* Барлық карточкалар нағыз `<button type="button">` болып жасалды.
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f1217">
+<title>CLUTCH & GRILL 3D — iPhone & Desktop Edition</title>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+<style>
+  :root {
+    --bg: #0f1217;
+    --panel: #171b24;
+    --panel-2: #222834;
+    --border: #333c4f;
+    --text: #eef2f7;
+    --muted: #94a3b8;
+    --accent: #f59e0b;
+    --danger: #ef4444;
+    --ok: #22c55e;
+    --sat: env(safe-area-inset-top, 0px);
+    --sab: env(safe-area-inset-bottom, 0px);
+    --sal: env(safe-area-inset-left, 0px);
+    --sar: env(safe-area-inset-right, 0px);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+
+  #app {
+    display: flex; flex-direction: column;
+    width: 100vw; height: 100vh; height: 100dvh;
+    position: relative;
+    padding: var(--sat) var(--sar) var(--sab) var(--sal);
+  }
+
+  button, .pedal-btn, .steer-btn, .gear-slot {
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    font-family: inherit;
+  }
+
+  /* ===== TOP BAR ===== */
+  #topbar {
+    display: flex; align-items: center; gap: 7px;
+    padding: 5px 8px;
+    background: #13171f;
+    border-bottom: 2px solid var(--border);
+    min-height: 58px; z-index: 30; flex-shrink: 0;
+  }
+  .stat-cluster { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
+  .stat-pill {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 7px; padding: 3px 6px; min-width: 52px; text-align: center;
+  }
+  .stat-pill .lbl { font-size: 7.5px; letter-spacing: 0.06em; color: var(--muted); text-transform: uppercase; }
+  .stat-pill .val { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .stat-pill.cash .val { color: var(--ok); }
+  .stat-pill.grade .val { color: var(--accent); }
+
+  #roast-box {
+    flex: 1; display: flex; align-items: center; gap: 7px;
+    background: #1f1a14; border: 1.5px solid #6b4c24; border-radius: 9px;
+    padding: 3px 8px; min-width: 110px; height: 46px; overflow: hidden;
+  }
+  #roast-box.angry { border-color: var(--danger); background: #2b1517; }
+  #roast-box.praise { border-color: var(--ok); background: #13251c; }
+  #vik-avatar { width: 36px; height: 36px; flex-shrink: 0; border-radius: 7px; overflow: hidden; border: 1px solid #4e5666; }
+  #roast-content { flex: 1; overflow: hidden; }
+  #roast-name { font-size: 8px; font-weight: 800; color: var(--accent); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #roast-text {
+    font-size: 10.5px; line-height: 1.22; color: #fff7e6; font-weight: 600;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+
+  .mode-buttons { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
+  button.btn {
+    background: var(--panel-2); color: var(--text);
+    border: 1.5px solid var(--border); border-radius: 8px;
+    padding: 7px 9px; font-size: 11px; font-weight: 700;
+    touch-action: manipulation;
+    display: inline-flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap;
+  }
+  button.btn:active { transform: scale(0.93); background: #364154; }
+  button.btn.active { background: var(--accent); color: #111; border-color: #fde68a; }
+  button.btn.roast-btn { background: linear-gradient(135deg, #b91c1c, #ea580c); border-color: #fdba74; color: #fff; }
+  button.btn.bbq-btn.hot { border-color: #ef4444; box-shadow: 0 0 12px rgba(239,68,68,0.85); }
+  button.btn.icon-btn { padding: 7px 7px; font-size: 13px; }
+
+  /* ===== 3D VIEWPORT ===== */
+  #viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #0d1117; }
+  #webgl-canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+
+  #err-banner {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    background: rgba(127,29,29,0.95); border: 2px solid #f87171; color: #fff;
+    padding: 14px 18px; border-radius: 12px; font-size: 13px; font-weight: 700;
+    text-align: center; z-index: 90; display: none; max-width: 90%;
+  }
+
+  #drive-hud { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
+  #hints { position: absolute; top: 8px; left: 10px; display: flex; flex-direction: column; gap: 4px; }
+  .hint-chip {
+    background: rgba(10,14,22,0.72); border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 6px; padding: 3px 7px; font-size: 10px; color: #dbe4f2;
+    width: fit-content;
+  }
+  .hint-chip kbd {
+    background: #2f384a; color: #fcd34d; padding: 1px 4px; border-radius: 3px;
+    font-size: 9px; font-weight: 800; border: 1px solid #4c5a74;
+  }
+  #quick-btns {
+    position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 5px;
+    pointer-events: auto; z-index: 14;
+  }
+
+  #mobile-telemetry {
+    display: none; position: absolute; top: 8px; left: 8px;
+    background: rgba(10,14,22,0.78); border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 10px; padding: 5px 9px; gap: 9px; align-items: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .mt-item { display: flex; flex-direction: column; align-items: center; }
+  .mt-lbl { font-size: 7.5px; color: var(--muted); font-weight: 800; }
+  .mt-val { font-size: 15px; font-weight: 900; line-height: 1.05; }
+  .mt-gear { font-size: 19px; color: var(--accent); min-width: 22px; text-align: center; }
+  .mt-rpm-bar { width: 58px; height: 6px; background: #1e2430; border-radius: 99px; overflow: hidden; margin-top: 2px; }
+  .mt-rpm-fill { height: 100%; width: 0%; background: #22c55e; }
+
+  #toast-layer {
+    position: absolute; top: 20%; left: 50%; transform: translateX(-50%);
+    display: flex; flex-direction: column; align-items: center; gap: 5px; pointer-events: none; width: 90%;
+  }
+  .toast {
+    font-size: 16px; font-weight: 900; padding: 4px 13px; border-radius: 99px;
+    background: rgba(0,0,0,0.72); border: 2px solid currentColor; text-align: center;
+  }
+  #stalled-banner {
+    position: absolute; top: 44%; left: 50%; transform: translate(-50%, -50%);
+    background: rgba(127,29,29,0.95); border: 2px solid #f87171;
+    color: #fff; padding: 12px 18px; border-radius: 12px;
+    font-weight: 900; font-size: 15px; text-align: center;
+    display: none; pointer-events: auto; z-index: 15; width: min(86%, 320px);
+  }
+  #stalled-banner small { display: block; font-size: 11px; font-weight: 600; color: #fecaca; margin-top: 3px; }
+
+  #scene-badge {
+    position: absolute; top: 8px; left: 8px; z-index: 16; display: none;
+    background: rgba(12,16,24,0.85); border: 1.5px solid var(--accent);
+    border-radius: 8px; padding: 4px 9px; font-size: 10px; font-weight: 800; color: #fde68a; pointer-events: none;
+  }
+
+  /* ===== GARAGE & BBQ PANELS ===== */
+  #garage-panel, #bbq-panel {
+    position: absolute; top: 10px; right: 10px; bottom: 10px; width: 320px;
+    background: rgba(20, 25, 34, 0.95);
+    border: 2px solid #3d485c; border-radius: 14px;
+    display: none; flex-direction: column; overflow: hidden; z-index: 20;
+    box-shadow: 0 14px 40px rgba(0,0,0,0.65);
+  }
+  #bbq-panel { background: rgba(28, 19, 14, 0.95); border-color: #7c3b1d; }
+  #garage-panel.active, #bbq-panel.active { display: flex; }
+
+  .panel-head {
+    padding: 8px 11px; background: #1e2430; border-bottom: 1px solid var(--border);
+    font-size: 11.5px; font-weight: 900; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;
+  }
+  #parts-list {
+    padding: 7px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px;
+    overflow-y: auto; max-height: 44%; border-bottom: 1px solid var(--border);
+    -webkit-overflow-scrolling: touch;
+  }
+  button.part-card {
+    background: #232a36; border: 1.5px solid #384355; border-radius: 8px;
+    padding: 6px 7px; color: var(--text); text-align: left; display: block; width: 100%;
+  }
+  button.part-card.selected { border-color: var(--accent); background: #2d2920; }
+  .part-card .pname { font-size: 10.5px; font-weight: 800; display: flex; justify-content: space-between; }
+  .part-bar { height: 5px; background: #11151b; border-radius: 99px; overflow: hidden; margin-top: 3px; }
+  .part-bar-fill { height: 100%; border-radius: 99px; }
+
+  #workstation {
+    flex: 1; padding: 9px 11px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; overflow-y: auto;
+  }
+  #work-title { font-size: 13.5px; font-weight: 900; color: var(--accent); }
+  #work-desc { font-size: 11px; color: var(--muted); line-height: 1.28; }
+  #minigame-area {
+    flex: 1; min-height: 68px; background: #12161e; border: 1.5px dashed #3d485c;
+    border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px; gap: 6px;
+  }
+  .bolts-row { display: flex; gap: 10px; align-items: center; justify-content: center; }
+  .bolt-btn {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #9ca3af, #4b5563);
+    border: 3px solid #1f2937; color: #111; font-weight: 900; font-size: 10px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .bolt-btn.done { background: radial-gradient(circle at 35% 35%, #4ade80, #16a34a); border-color: #14532d; color: #052e16; }
+  .work-actions { display: flex; gap: 7px; flex-shrink: 0; }
+  .work-actions button { flex: 1; padding: 9px 6px; font-size: 11.5px; }
+
+  .bbq-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .grill-temp-box { background: #140e0b; border: 1px solid #592b16; border-radius: 9px; padding: 7px; }
+  .food-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  button.food-btn {
+    background: #2b1d16; border: 1.5px solid #7c4022; border-radius: 9px;
+    padding: 8px 7px; color: #ffe8d6; text-align: left; display: block; width: 100%;
+  }
+  button.food-btn:active { background: #4a2d1d; }
+  .food-btn .fname { font-weight: 800; font-size: 12px; }
+  .food-btn .fmeta { font-size: 10px; color: #fdba74; margin-top: 1px; }
+  #grill-status-list { display: flex; flex-direction: column; gap: 5px; }
+  button.grill-slot-card {
+    background: #17100c; border: 1px solid #4e2615; border-radius: 7px; padding: 6px 8px;
+    font-size: 11px; color: var(--text); text-align: left; display: flex; flex-direction: column; gap: 3px; width: 100%;
+  }
+  .mini-bars { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .gbar { height: 7px; background: #0c0806; border-radius: 4px; overflow: hidden; position: relative; }
+  .gbar-target { position: absolute; left: 58%; width: 30%; top: 0; bottom: 0; background: rgba(74,222,128,0.28); }
+  .gbar-fill { height: 100%; border-radius: 4px; }
+  #grill-log { flex: 1; min-height: 40px; background: #120c09; border: 1px solid #4d2514; border-radius: 8px; padding: 6px; font-size: 10px; color: #e2c7b3; overflow-y: auto; line-height: 1.3; }
+
+  /* ===== BOTTOM DASHBOARD ===== */
+  #dashboard {
+    height: 170px; flex-shrink: 0;
+    background: linear-gradient(180deg, #1b2029, #101318);
+    border-top: 3px solid #353e4f;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 10px; gap: 8px; z-index: 30;
+  }
+  #gauges-panel { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  #gauges-canvas { display: block; width: 260px; height: 146px; }
+  .warn-lights { display: grid; grid-template-columns: 1fr; gap: 3px; width: 54px; }
+  .warn-led { font-size: 7.5px; font-weight: 900; text-align: center; padding: 3px 2px; border-radius: 4px; background: #14181f; color: #3d4657; border: 1px solid #262e3d; }
+  .warn-led.on-amber { background: #452804; color: #fbbf24; border-color: #f59e0b; }
+  .warn-led.on-red { background: #4a0e0e; color: #f87171; border-color: #ef4444; }
+
+  #center-cockpit { display: flex; align-items: center; gap: 10px; justify-content: center; flex: 1; }
+  #wheel-wrap { position: relative; width: 120px; height: 120px; display: flex; align-items: center; justify-content: center; touch-action: none; }
+  #steering-wheel { width: 116px; height: 116px; pointer-events: none; }
+
+  #mobile-steer-pad { display: none; gap: 7px; align-items: center; }
+  .steer-btn {
+    width: 62px; height: 80px; border-radius: 14px;
+    background: linear-gradient(180deg, #2d3647, #1a202c);
+    border: 2px solid #52617a; color: #f8fafc;
+    font-size: 24px; font-weight: 900;
+    display: flex; align-items: center; justify-content: center;
+    touch-action: none; box-shadow: 0 4px 0 #0b0e14;
+  }
+  .steer-btn.pressed { background: #f59e0b; color: #111; border-color: #fde68a; transform: translateY(2px); }
+
+  .ignition-col { display: flex; flex-direction: column; gap: 5px; align-items: center; }
+  #ignition-btn {
+    width: 54px; height: 54px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #4b5563, #1f2937);
+    border: 3px solid #9ca3af; color: #f9fafb;
+    font-size: 8px; font-weight: 900; text-align: center; line-height: 1.1;
+  }
+  #ignition-btn.running { border-color: #22c55e; color: #86efac; }
+  #handbrake-btn {
+    padding: 5px 8px; border-radius: 6px; font-size: 9px; font-weight: 800;
+    background: #2b1d1d; border: 1.5px solid #593232; color: #fca5a5;
+  }
+  #handbrake-btn.engaged { background: #b91c1c; border-color: #fecaca; color: #fff; }
+
+  #trans-panel { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  #mobile-seq-shift { display: none; flex-direction: column; gap: 5px; align-items: center; }
+  .seq-btn {
+    width: 52px; height: 34px; border-radius: 8px;
+    background: #283142; border: 2px solid #52617a; color: #fcd34d;
+    font-size: 16px; font-weight: 900; touch-action: manipulation;
+  }
+  .seq-btn:active { background: #f59e0b; color: #111; }
+  #btn-toggle-hgate { font-size: 8.5px; padding: 3px 6px; border-radius: 6px; background: #1d2330; border: 1px solid #475569; color: #cbd5e1; font-weight: 800; }
+
+  #h-shifter {
+    width: 124px; height: 144px;
+    background: radial-gradient(circle at 50% 45%, #232934, #14171d);
+    border: 2px solid #414c5e; border-radius: 14px; position: relative; touch-action: none;
+  }
+  #h-shifter .gate-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .gear-slot {
+    position: absolute; width: 28px; height: 28px; border-radius: 50%; border: none; background: transparent;
+    transform: translate(-50%, -50%); font-size: 11px; font-weight: 900; color: #94a3b8;
+    display: flex; align-items: center; justify-content: center; z-index: 2; padding: 0;
+  }
+  .gear-slot.active { color: #fbbf24; }
+  #shift-knob {
+    position: absolute; width: 32px; height: 32px; border-radius: 50%;
+    transform: translate(-50%, -50%);
+    background: radial-gradient(circle at 35% 30%, #ef4444, #7f1d1d);
+    border: 2.5px solid #fecaca; color: #fff; font-weight: 900; font-size: 13px;
+    display: flex; align-items: center; justify-content: center; z-index: 4; touch-action: none;
+  }
+
+  #pedals-box { display: flex; gap: 6px; align-items: flex-end; height: 134px; }
+  .pedal-col { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 46px; }
+  .pedal-meter { width: 9px; height: 18px; background: #0f1217; border: 1px solid #353e4f; border-radius: 4px; position: relative; overflow: hidden; }
+  .pedal-meter-fill { position: absolute; bottom: 0; left: 0; right: 0; height: 0%; }
+  .pedal-btn {
+    width: 46px; height: 90px; border-radius: 9px;
+    background: repeating-linear-gradient(0deg, #2c3340, #2c3340 6px, #1d222b 6px, #1d222b 10px);
+    border: 2px solid #525f75; color: #e2e8f0; font-weight: 900; font-size: 9px;
+    display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+    padding: 6px 2px; box-shadow: 0 4px 0 #0c0e12; touch-action: none;
+  }
+  .pedal-btn.pressed { transform: translateY(3px); box-shadow: 0 1px 0 #0c0e12; }
+  #pedal-clutch.pressed { border-color: #38bdf8; background: #133247; }
+  #pedal-brake.pressed { border-color: #ef4444; background: #4a1515; }
+  #pedal-gas.pressed { border-color: #22c55e; background: #143d22; }
+  .pedal-lbl { font-size: 8px; color: var(--muted); font-weight: 800; }
+
+  #h-shifter.mobile-popup {
+    display: block !important; position: fixed; right: 14px; bottom: 138px; z-index: 65;
+    transform: scale(1.16); transform-origin: bottom right; border-color: var(--accent);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.85);
+  }
+
+  /* ===== START MODAL ===== */
+  #start-modal {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(7, 9, 14, 0.9);
+    display: flex; align-items: center; justify-content: center; padding: 14px; overflow-y: auto;
+  }
+  .modal-card {
+    max-width: 680px; width: 100%;
+    background: linear-gradient(160deg, #1f2532, #12161e);
+    border: 2px solid #f59e0b; border-radius: 16px;
+    padding: 18px; box-shadow: 0 24px 60px rgba(0,0,0,0.8); text-align: center;
+  }
+  .modal-card h1 {
+    margin: 0; font-size: clamp(23px, 6vw, 34px);
+    background: linear-gradient(90deg, #fde68a, #f59e0b, #ef4444);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .tech-badge {
+    display: inline-block; margin-top: 5px; padding: 2px 10px; border-radius: 99px;
+    background: rgba(56,189,248,0.16); border: 1px solid #38bdf8;
+    color: #7dd3fc; font-size: 9.5px; font-weight: 800;
+  }
+  .modal-sub { color: #cbd5e1; margin: 9px 0 13px; font-size: 12.5px; line-height: 1.4; }
+  .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  button.preset-card {
+    background: #232a36; border: 2px solid #3c4657; border-radius: 11px;
+    padding: 12px; color: var(--text); text-align: left; display: block; width: 100%;
+    touch-action: manipulation;
+  }
+  button.preset-card:active { border-color: #f59e0b; background: #2f2a1f; transform: scale(0.97); }
+  .preset-card .ptitle { font-weight: 900; font-size: 13.5px; color: #fcd34d; margin-bottom: 3px; }
+  .preset-card .pdesc { font-size: 11px; color: #cbd5e1; line-height: 1.3; }
+  .controls-summary {
+    background: #12161e; border: 1px solid #30394a; border-radius: 9px;
+    padding: 8px 10px; font-size: 10.5px; color: #94a3b8; text-align: left;
+  }
+
+  /* ===== MOBILE / IPHONE LAYOUT ===== */
+  @media (max-width: 920px), (max-height: 520px) {
+    #topbar { flex-wrap: wrap; min-height: auto; padding: 4px 6px; gap: 4px; }
+    .stat-pill { min-width: 46px; padding: 2px 5px; }
+    .stat-pill .val { font-size: 11.5px; }
+    .mode-buttons .btn .lbl-txt { display: none; }
+    .mode-buttons .btn { padding: 6px 7px; font-size: 13px; }
+    #roast-box { order: 3; flex: 1 1 100%; height: 40px; }
+    #vik-avatar { width: 30px; height: 30px; }
+    #roast-text { font-size: 10.5px; }
+
+    #hints, #gauges-panel, #wheel-wrap, #h-shifter { display: none; }
+    #mobile-telemetry { display: flex; }
+    #mobile-steer-pad { display: flex; }
+    #mobile-seq-shift { display: flex; }
+
+    #dashboard { height: 120px; padding: 5px 7px; gap: 5px; }
+    #center-cockpit { justify-content: flex-start; gap: 6px; flex: 0 0 auto; }
+    #ignition-btn { width: 42px; height: 42px; font-size: 7.5px; border-width: 2px; }
+    #handbrake-btn { font-size: 8.5px; padding: 4px 6px; }
+    #trans-panel { gap: 5px; margin-left: auto; }
+    #pedals-box { height: 102px; gap: 4px; }
+    .pedal-col { width: 44px; gap: 2px; }
+    .pedal-meter { height: 12px; }
+    .pedal-btn { width: 44px; height: 76px; font-size: 8.5px; padding: 5px 1px; }
+    .pedal-lbl { display: none; }
+
+    #garage-panel, #bbq-panel { top: auto; left: 6px; right: 6px; bottom: 6px; width: auto; max-height: 54%; }
+    #parts-list { max-height: 112px; }
+    .preset-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 440px) {
+    .steer-btn { width: 52px; height: 78px; font-size: 22px; }
+    .seq-btn { width: 44px; height: 32px; font-size: 14px; }
+    .pedal-col { width: 41px; }
+    .pedal-btn { width: 41px; height: 74px; }
+    #ignition-btn { width: 39px; height: 39px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- TOP BAR -->
+  <header id="topbar">
+    <div class="stat-cluster">
+      <div class="stat-pill cash"><div class="lbl">Cash</div><div class="val" id="hud-cash">$120</div></div>
+      <div class="stat-pill"><div class="lbl">Dist</div><div class="val" id="hud-dist">0.0</div></div>
+      <div class="stat-pill grade"><div class="lbl">Grade</div><div class="val" id="hud-grade">C</div></div>
+    </div>
+
+    <div class="mode-buttons" style="margin-left:auto;">
+      <button type="button" class="btn roast-btn" id="btn-roast-me">🔥 <span class="lbl-txt">ROAST</span></button>
+      <button type="button" class="btn active" id="btn-mode-drive">🚗 <span class="lbl-txt">DRIVE</span></button>
+      <button type="button" class="btn" id="btn-mode-garage">🔧 <span class="lbl-txt">REPAIR</span></button>
+      <button type="button" class="btn bbq-btn" id="btn-mode-bbq">🥩 <span class="lbl-txt">GRILL</span></button>
+      <button type="button" class="btn icon-btn" id="btn-voice">🗣️</button>
+      <button type="button" class="btn icon-btn" id="btn-mute">🔊</button>
+    </div>
+
+    <div id="roast-box">
+      <div id="vik-avatar"></div>
+      <div id="roast-content">
+        <div id="roast-name">UNCLE VIK • INSTRUCTOR</div>
+        <div id="roast-text">Hold CLU, tap ▲ to 1st, hold GAS &amp; release CLU!</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 3D VIEWPORT -->
+  <main id="viewport">
+    <canvas id="webgl-canvas"></canvas>
+    <div id="err-banner"></div>
+
+    <div id="drive-hud">
+      <div id="hints">
+        <div class="hint-chip"><kbd>W/S</kbd> Gas/Brake <kbd>A/D</kbd> Steer <kbd>SHIFT</kbd> Clutch</div>
+        <div class="hint-chip"><kbd>1-5/R/N</kbd> or <kbd>Q/E</kbd> Gear <kbd>F</kbd> Start <kbd>V</kbd> Cam</div>
+      </div>
+
+      <div id="mobile-telemetry">
+        <div class="mt-item"><span class="mt-lbl">KM/H</span><span class="mt-val" id="mt-speed">0</span></div>
+        <div class="mt-item"><span class="mt-lbl">GEAR</span><span class="mt-val mt-gear" id="mt-gear">N</span></div>
+        <div class="mt-item">
+          <span class="mt-lbl" id="mt-rpm-lbl">RPM</span>
+          <div class="mt-rpm-bar"><div class="mt-rpm-fill" id="mt-rpm-fill"></div></div>
+        </div>
+        <div class="mt-item"><span class="mt-lbl">°C</span><span class="mt-val" id="mt-temp" style="font-size:13px;color:#7dd3fc;">76</span></div>
+      </div>
+
+      <div id="quick-btns">
+        <button type="button" class="btn" id="btn-cam" style="font-size:10px;padding:5px 8px;">🎥 CHASE</button>
+        <button type="button" class="btn" id="btn-horn" style="font-size:10px;padding:5px 8px;">📯 Horn</button>
+        <button type="button" class="btn" id="btn-reset-road" style="font-size:10px;padding:5px 8px;">↩ Road</button>
+      </div>
+      <div id="toast-layer"></div>
+      <button type="button" id="stalled-banner">
+        ENGINE STALLED!
+        <small>Hold CLU or shift to N, then tap here / START</small>
+      </button>
+    </div>
+
+    <div id="scene-badge">🔧 TAP 3D PARTS ABOVE</div>
+
+    <!-- GARAGE PANEL -->
+    <aside id="garage-panel">
+      <div class="panel-head">
+        <span>🔧 3D ENGINE REPAIR</span>
+        <span id="bay-overall-hp" style="color:var(--ok);">100%</span>
+      </div>
+      <div id="parts-list"></div>
+      <div id="workstation">
+        <div>
+          <div id="work-title">Select a part</div>
+          <div id="work-desc">Tap any 3D part or choose from the grid above.</div>
+        </div>
+        <div id="minigame-area">
+          <div style="color:var(--muted);font-size:11px;text-align:center;">Tap <b>DIY (Free)</b> or <b>OEM</b>!</div>
+        </div>
+        <div class="work-actions">
+          <button type="button" class="btn" id="btn-diy-fix">🛠️ DIY (Free)</button>
+          <button type="button" class="btn active" id="btn-buy-fix">💰 OEM ($0)</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- BBQ PANEL -->
+    <aside id="bbq-panel">
+      <div class="panel-head" style="background:#261710;border-color:#6b341b;">
+        <span>🥩 3D MANIFOLD GRILL</span>
+        <span id="grill-cash-earned" style="color:var(--ok);">$0</span>
+      </div>
+      <div class="bbq-body">
+        <div class="grill-temp-box">
+          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;">
+            <span>EXHAUST TEMP</span><span id="grill-temp-val" style="color:#fb923c;">90°C</span>
+          </div>
+          <div class="part-bar" style="height:8px;margin-top:4px;">
+            <div class="part-bar-fill" id="grill-temp-bar" style="width:65%;background:linear-gradient(90deg,#38bdf8,#f59e0b,#ef4444);"></div>
+          </div>
+          <button type="button" class="btn" id="btn-rev-heat" style="margin-top:6px;width:100%;border-color:#f97316;color:#fed7aa;font-size:11px;">
+            🔥 Rev Engine (+15°C)
+          </button>
+        </div>
+        <div class="food-grid">
+          <button type="button" class="food-btn" data-food="shashlik"><div class="fname">🍢 Shashlik</div><div class="fmeta">Fast • $28</div></button>
+          <button type="button" class="food-btn" data-food="steak"><div class="fname">🥩 Ribeye</div><div class="fmeta">Slow • $55</div></button>
+          <button type="button" class="food-btn" data-food="sausage"><div class="fname">🌭 Sausage</div><div class="fmeta">Quick • $22</div></button>
+          <button type="button" class="food-btn" data-food="burger"><div class="fname">🍔 Burger</div><div class="fmeta">Med • $40</div></button>
+        </div>
+        <div id="grill-status-list"></div>
+        <div id="grill-log"><b>Chef Vik:</b> Drop meat, tap to <b>FLIP</b>, then <b>SERVE</b> in green!</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- BOTTOM DASHBOARD -->
+  <footer id="dashboard">
+    <div id="gauges-panel">
+      <canvas id="gauges-canvas" width="260" height="146"></canvas>
+      <div class="warn-lights">
+        <div class="warn-led" id="led-eng">CHECK</div>
+        <div class="warn-led" id="led-temp">TEMP</div>
+        <div class="warn-led" id="led-oil">OIL</div>
+        <div class="warn-led" id="led-bat">BATT</div>
+        <div class="warn-led" id="led-clutch">CLUTCH</div>
+        <div class="warn-led" id="led-brk">BRAKE</div>
+      </div>
+    </div>
+
+    <div id="center-cockpit">
+      <div id="mobile-steer-pad">
+        <div class="steer-btn" id="btn-steer-left">◀</div>
+        <div class="steer-btn" id="btn-steer-right">▶</div>
+      </div>
+      <div id="wheel-wrap">
+        <svg id="steering-wheel" viewBox="0 0 140 140">
+          <circle cx="70" cy="70" r="56" fill="none" stroke="#222831" stroke-width="16"/>
+          <circle cx="70" cy="70" r="56" fill="none" stroke="#39414f" stroke-width="12"/>
+          <path d="M 63 14 L 77 14" stroke="#ef4444" stroke-width="7" stroke-linecap="round"/>
+          <path d="M 20 70 L 120 70" stroke="#2d3440" stroke-width="14" stroke-linecap="round"/>
+          <path d="M 70 70 L 70 124" stroke="#2d3440" stroke-width="14" stroke-linecap="round"/>
+          <circle cx="70" cy="70" r="20" fill="#1e232c" stroke="#4f596b" stroke-width="3"/>
+          <text x="70" y="74" text-anchor="middle" fill="#f59e0b" font-size="9" font-weight="900">VAZ</text>
+        </svg>
+      </div>
+      <div class="ignition-col">
+        <button type="button" id="ignition-btn">START<br>STOP</button>
+        <button type="button" id="handbrake-btn">🅿</button>
+      </div>
+    </div>
+
+    <div id="trans-panel">
+      <div id="mobile-seq-shift">
+        <button type="button" class="seq-btn" id="btn-shift-up">▲</button>
+        <button type="button" id="btn-toggle-hgate">H-GATE</button>
+        <button type="button" class="seq-btn" id="btn-shift-down">▼</button>
+      </div>
+
+      <div id="h-shifter">
+        <svg class="gate-svg" viewBox="0 0 124 144">
+          <line x1="25" y1="25" x2="25" y2="119" stroke="#4b5563" stroke-width="7" stroke-linecap="round"/>
+          <line x1="62" y1="25" x2="62" y2="119" stroke="#4b5563" stroke-width="7" stroke-linecap="round"/>
+          <line x1="99" y1="25" x2="99" y2="119" stroke="#4b5563" stroke-width="7" stroke-linecap="round"/>
+          <line x1="25" y1="72" x2="99" y2="72" stroke="#4b5563" stroke-width="7" stroke-linecap="round"/>
+          <line x1="25" y1="25" x2="25" y2="119" stroke="#0b0d11" stroke-width="3" stroke-linecap="round"/>
+          <line x1="62" y1="25" x2="62" y2="119" stroke="#0b0d11" stroke-width="3" stroke-linecap="round"/>
+          <line x1="99" y1="25" x2="99" y2="119" stroke="#0b0d11" stroke-width="3" stroke-linecap="round"/>
+          <line x1="25" y1="72" x2="99" y2="72" stroke="#0b0d11" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        <button type="button" class="gear-slot" data-gear="1" style="left:25px;top:25px;">1</button>
+        <button type="button" class="gear-slot" data-gear="3" style="left:62px;top:25px;">3</button>
+        <button type="button" class="gear-slot" data-gear="5" style="left:99px;top:25px;">5</button>
+        <button type="button" class="gear-slot active" data-gear="0" style="left:62px;top:72px;">N</button>
+        <button type="button" class="gear-slot" data-gear="2" style="left:25px;top:119px;">2</button>
+        <button type="button" class="gear-slot" data-gear="4" style="left:62px;top:119px;">4</button>
+        <button type="button" class="gear-slot" data-gear="-1" style="left:99px;top:119px;">R</button>
+        <div id="shift-knob" style="left:62px;top:72px;">N</div>
+      </div>
+
+      <div id="pedals-box">
+        <div class="pedal-col">
+          <div class="pedal-meter"><div class="pedal-meter-fill" id="meter-clutch" style="background:#38bdf8;"></div></div>
+          <div class="pedal-btn" id="pedal-clutch"><span>CLU</span><span>SHF</span></div>
+          <div class="pedal-lbl">CLUTCH</div>
+        </div>
+        <div class="pedal-col">
+          <div class="pedal-meter"><div class="pedal-meter-fill" id="meter-brake" style="background:#ef4444;"></div></div>
+          <div class="pedal-btn" id="pedal-brake"><span>BRK</span><span>S</span></div>
+          <div class="pedal-lbl">BRAKE</div>
+        </div>
+        <div class="pedal-col">
+          <div class="pedal-meter"><div class="pedal-meter-fill" id="meter-gas" style="background:#22c55e;"></div></div>
+          <div class="pedal-btn" id="pedal-gas"><span>GAS</span><span>W</span></div>
+          <div class="pedal-lbl">GAS</div>
+        </div>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<!-- START MODAL -->
+<div id="start-modal">
+  <div class="modal-card" id="start-card">
+    <h1>CLUTCH &amp; GRILL 3D</h1>
+    <div class="tech-badge">THREE.JS + GSAP • IPHONE MULTI-TOUCH FIX</div>
+    <div class="modal-sub">
+      Full 3D manual transmission simulator, clickable 3D engine bay repairs, grumpy Uncle Vik roasts, and 3D manifold BBQ grilling!
+    </div>
+    <div class="preset-grid">
+      <button type="button" class="preset-card" data-preset="fresh">
+        <div class="ptitle">🚗 Sunday Driver</div>
+        <div class="pdesc">Fresh 3D sedan (96–100%), $180 cash. Smooth &amp; easy!</div>
+      </button>
+      <button type="button" class="preset-card" data-preset="rust">
+        <div class="ptitle">🔩 Rust Bucket</div>
+        <div class="pdesc">Project car (58–76%), $95 cash. Repair &amp; grill steaks!</div>
+      </button>
+      <button type="button" class="preset-card" data-preset="brutal">
+        <div class="ptitle">🔥 Brutal Roast</div>
+        <div class="pdesc">Heavy wear, heavy traffic, extra-savage roasts!</div>
+      </button>
+    </div>
+    <div class="controls-summary">
+      📱 iPhone: <b>Safari</b> браузерінде Netlify/GitHub сілтемесімен аш (Telegram/WhatsApp ішінде емес!).<br>
+      🎮 Бір саусақпен ◀/▶, екіншісімен CLU / GAS / ▲ басуға болады.
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // Global error display so any issue on mobile is immediately visible instead of silent freeze
+  function showErr(msg) {
+    const el = document.getElementById('err-banner');
+    if (el) { el.style.display = 'block'; el.textContent = msg; }
+  }
+  window.addEventListener('error', (e) => {
+    if (e && e.message) showErr('Error: ' + e.message);
+  });
+
+  // Check Three.js loaded
+  if (typeof window.THREE === 'undefined') {
+    showErr('3D library (Three.js) could not load. Check internet and open in Safari/Chrome via link!');
+    return;
+  }
+
+  // Safe GSAP wrapper (never crashes buttons even if GSAP CDN is blocked/slow!)
+  const G = {
+    to(target, props) {
+      if (window.gsap) { try { window.gsap.to(target, props); return; } catch (_) {} }
+      if (typeof target === 'string') target = document.querySelector(target);
+      if (target && !target.style) {
+        for (const k in props) {
+          if (['duration','ease','onUpdate','onComplete','delay'].includes(k)) continue;
+          if (k in target) target[k] = props[k];
+        }
+      }
+      if (props.onUpdate) props.onUpdate();
+      if (props.onComplete) props.onComplete();
+    },
+    from(target, props) {
+      if (window.gsap) { try { window.gsap.from(target, props); } catch (_) {} }
+    },
+    fromTo(target, fromP, toP) {
+      if (window.gsap) { try { window.gsap.fromTo(target, fromP, toP); return; } catch (_) {} }
+      if (toP.onComplete) toP.onComplete();
+    }
+  };
+
+  const isMobile = window.innerWidth <= 920 || ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+  G.from('#start-card', { y: 24, opacity: 0, scale: 0.95, duration: 0.55, ease: 'back.out(1.3)' });
+
+  // =========================================================================
+  // 1. SAFE iOS-COMPATIBLE WEB AUDIO ENGINE (try/catch everywhere!)
+  // =========================================================================
+  const AudioSys = {
+    ctx: null, muted: false,
+    engOsc1: null, engOsc2: null, engGain: null, engFilter: null, sizzleGain: null,
+    init() {
+      try {
+        if (this.ctx) {
+          if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+          return;
+        }
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+
+        this.engOsc1 = this.ctx.createOscillator();
+        this.engOsc2 = this.ctx.createOscillator();
+        this.engFilter = this.ctx.createBiquadFilter();
+        this.engGain = this.ctx.createGain();
+        this.engOsc1.type = 'sawtooth'; this.engOsc2.type = 'triangle';
+        this.engFilter.type = 'lowpass'; this.engFilter.frequency.value = 300;
+        this.engGain.gain.value = 0;
+        this.engOsc1.connect(this.engFilter); this.engOsc2.connect(this.engFilter);
+        this.engFilter.connect(this.engGain); this.engGain.connect(this.ctx.destination);
+        this.engOsc1.start(0); this.engOsc2.start(0);
+
+        const buf = this.ctx.createBuffer(1, this.ctx.sampleRate, this.ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+        const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 3600; f.Q.value = 0.9;
+        this.sizzleGain = this.ctx.createGain(); this.sizzleGain.gain.value = 0;
+        src.connect(f); f.connect(this.sizzleGain); this.sizzleGain.connect(this.ctx.destination);
+        src.start(0);
+      } catch (_) {}
+    },
+    updateEngine(rpm, thr, on, drive) {
+      try {
+        if (!this.ctx || !this.engGain) return;
+        if (this.muted || !on || this.ctx.state !== 'running') { this.engGain.gain.value = 0; return; }
+        const f = 32 + (rpm / 1000) * 28;
+        const t = this.ctx.currentTime;
+        this.engOsc1.frequency.setTargetAtTime(f, t, 0.04);
+        this.engOsc2.frequency.setTargetAtTime(f * 1.98, t, 0.04);
+        this.engFilter.frequency.setTargetAtTime(180 + rpm * 0.14 + thr * 420, t, 0.05);
+        this.engGain.gain.setTargetAtTime((drive ? 0.06 : 0.022) + thr * (drive ? 0.055 : 0.02), t, 0.06);
+      } catch (_) {}
+    },
+    updateSizzle(count, temp) {
+      try {
+        if (!this.ctx || !this.sizzleGain) return;
+        const lvl = (this.muted || count === 0 || this.ctx.state !== 'running') ? 0 : Math.min(0.1, count * 0.028 * (temp / 105));
+        this.sizzleGain.gain.setTargetAtTime(lvl, this.ctx.currentTime, 0.08);
+      } catch (_) {}
+    },
+    beep(type, f1, f2, dur, vol = 0.12) {
+      try {
+        if (!this.ctx || this.muted || this.ctx.state !== 'running') return;
+        const now = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+        o.type = type; o.frequency.setValueAtTime(f1, now);
+        if (f2 !== f1) o.frequency.exponentialRampToValueAtTime(Math.max(20, f2), now + dur);
+        g.gain.setValueAtTime(vol, now); g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        o.connect(g); g.connect(this.ctx.destination); o.start(now); o.stop(now + dur + 0.02);
+      } catch (_) {}
+    },
+    playGrind() { this.beep('sawtooth', 165, 85, 0.32, 0.16); },
+    playClick() { this.beep('triangle', 260, 80, 0.07, 0.14); },
+    playStall() { this.beep('sawtooth', 95, 24, 0.36, 0.18); },
+    playCrank() { this.beep('square', 72, 52, 0.1, 0.08); setTimeout(() => this.beep('square', 72, 52, 0.1, 0.08), 140); },
+    playCrash() { this.beep('sawtooth', 120, 28, 0.34, 0.24); },
+    playHorn()  { this.beep('sawtooth', 349, 349, 0.26, 0.08); this.beep('sawtooth', 440, 440, 0.26, 0.08); },
+    playWrench(){ this.beep('square', 1100, 900, 0.05, 0.07); setTimeout(() => this.beep('square', 1400, 1100, 0.05, 0.07), 60); },
+    playCash()  { this.beep('sine', 784, 784, 0.12, 0.1); setTimeout(() => this.beep('sine', 1046, 1046, 0.16, 0.1), 80); }
+  };
+
+  // =========================================================================
+  // 2. GAME STATE & ROCK-SOLID iOS MULTI-TOUCH CONTROLS
+  // =========================================================================
+  const GEAR_RATIOS = { '-1': -3.2, '0': 0, '1': 3.55, '2': 2.12, '3': 1.44, '4': 1.04, '5': 0.78 };
+  const PART_DEFS = {
+    clutch:   { name: 'Clutch Plate', cost: 55,  desc: 'Links engine to gearbox. Worn clutch slips.' },
+    gearbox:  { name: 'Gearbox',      cost: 85,  desc: 'Damaged when shifting without Clutch!' },
+    engine:   { name: 'Engine 1.6L',  cost: 120, desc: 'Hurt by money shifts, redlining & overheat.' },
+    radiator: { name: 'Radiator',     cost: 60,  desc: 'Cools engine. Low HP = boiling steam!' },
+    battery:  { name: 'Battery',      cost: 45,  desc: 'Weak battery = slow or failed starts.' },
+    oil:      { name: 'Oil System',   cost: 35,  desc: 'Dirty oil damages pistons faster.' },
+    brakes:   { name: 'Brake Pads',   cost: 45,  desc: 'Worn pads increase stopping distance.' },
+    tires:    { name: 'Tires',        cost: 65,  desc: 'Bald tires wobble steering.' }
+  };
+  const FOODS = {
+    shashlik: { name: 'Shashlik', icon: '🍢', rate: 0.145, payout: 28 },
+    steak:    { name: 'Ribeye',   icon: '🥩', rate: 0.088, payout: 55 },
+    sausage:  { name: 'Sausage',  icon: '🌭', rate: 0.175, payout: 22 },
+    burger:   { name: 'Burger',   icon: '🍔', rate: 0.115, payout: 40 }
+  };
+  const CAM_MODES = ['chase', 'cockpit', 'hood'];
+
+  const S = {
+    started: false, mode: 'drive', camIdx: 0, preset: 'rust', voiceOn: false,
+    cash: 120, distance: 0, bbqEarned: 0,
+    speed: 0, rpm: 0, engineOn: false, cranking: 0,
+    gear: 0, clutch: 0, throttle: 0, brake: 0, handbrake: false,
+    steer: 0, roadX: 0, roadPos: 0, temp: 76, fuel: 100, clutchHeat: 0,
+    shake: 0, stallBanner: false,
+    parts: { clutch: 72, gearbox: 76, engine: 74, radiator: 64, battery: 75, oil: 62, brakes: 78, tires: 70 },
+    stats: { stalls: 0, grinds: 0, moneyShifts: 0, crashes: 0, redlineSec: 0, smoothShifts: 0, burntFood: 0, perfectFood: 0, repairsDone: 0 },
+    lastRoastTime: 0, roastCooldown: 2400,
+    selectedPart: 'clutch', diyBolts: [],
+    nextTrafficDist: 55,
+    grillItems: []
+  };
+
+  // Native Touch + Mouse Multi-Touch state (100% iOS Safari reliable!)
+  const Keys = { gas: false, brake: false, left: false, right: false, clutch: false };
+  const MouseHeld = { gas: false, brake: false, left: false, right: false, clutch: false };
+  const ActiveTouches = new Map(); // touch.identifier -> controlName
+
+  const isHeld = (name) => {
+    if (Keys[name] || MouseHeld[name]) return true;
+    for (const v of ActiveTouches.values()) if (v === name) return true;
+    return false;
+  };
+
+  function refreshHoldUI(el, name) {
+    el.classList.toggle('pressed', isHeld(name));
+  }
+
+  function bindHoldControl(el, name) {
+    if (!el) return;
+    // Touch events (iPhone / Android)
+    el.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      AudioSys.init();
+      for (const t of e.changedTouches) ActiveTouches.set(t.identifier, name);
+      refreshHoldUI(el, name);
+    }, { passive: false });
+
+    const touchEnd = (e) => {
+      e.preventDefault();
+      for (const t of e.changedTouches) {
+        if (ActiveTouches.get(t.identifier) === name) ActiveTouches.delete(t.identifier);
+      }
+      refreshHoldUI(el, name);
+    };
+    el.addEventListener('touchend', touchEnd, { passive: false });
+    el.addEventListener('touchcancel', touchEnd, { passive: false });
+
+    // Mouse events (Desktop)
+    el.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      AudioSys.init();
+      MouseHeld[name] = true;
+      refreshHoldUI(el, name);
+    });
+    window.addEventListener('mouseup', () => {
+      if (MouseHeld[name]) { MouseHeld[name] = false; refreshHoldUI(el, name); }
+    });
+  }
+
+  // Helper for instant responsive tap on buttons on iPhone (avoids dead divs)
+  function onTap(el, fn) {
+    if (!el) return;
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      AudioSys.init();
+      fn(e);
+    });
+  }
+
+  // =========================================================================
+  // 3. UNCLE VIK ROAST ENGINE
+  // =========================================================================
+  const ROASTS = {
+    stall: ["Ease off the clutch slowly!", "Stalled! Hold CLU + tap START, then GAS first.", "My grandma launches smoother!"],
+    grind: ["HOLD CLU (Clutch) BEFORE SHIFTING!", "Find it or grind it, huh?! Metal soup in the gearbox!"],
+    moneyShift: ["MONEY SHIFT!! 9,000 RPM?! RIP pistons!", "Direct shift into bankruptcy!"],
+    redline: ["SHIFT UP (▲)! The tach is red!"],
+    overheat: ["STEAM! Tap GRILL and fry a steak on the manifold!"],
+    crash: ["BOOM! Steer AROUND the traffic!"],
+    offroad: ["That's grass, not asphalt!"],
+    clutchHeat: ["Stop riding the clutch pedal!"],
+    slowFirst: ["Still in 1st?! Shift up (▲)!"],
+    smoothShift: ["Clean shift! +$8!", "Smooth as butter!"],
+    startFail: ["Hold CLU or shift to N before starting!"],
+    burntFood: ["IT'S CHARCOAL!! Burnt on my manifold!"],
+    perfectFood: ["Juicy manifold shashlik! Chef's kiss!"],
+    repairDone: ["Nice wrench work! Try not to break it again."],
+    horn: ["BEEP BEEP! Honking won't fix your shifting!"],
+    handbrakeDrive: ["HANDBRAKE IS ON!! You're roasting the brakes!"]
+  };
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+
+  function renderVikFace(mood = 'neutral') {
+    let bg = '#2d313a', brows = 'M11 16 L18 16 M26 16 L33 16', mouth = 'M15 31 Q22 29 29 31', extra = '';
+    if (mood === 'angry') { bg = '#591b1b'; brows = 'M10 13 L19 18 M34 13 L25 18'; mouth = 'M14 33 Q22 25 30 33 Z'; }
+    else if (mood === 'praise') { bg = '#1b432b'; brows = 'M11 15 Q15 12 19 15 M25 15 Q29 12 33 15'; mouth = 'M14 29 Q22 36 30 29'; }
+    else if (mood === 'chef') { bg = '#5c2d12'; mouth = 'M14 30 Q22 35 30 30'; extra = '<rect x="10" y="18" width="10" height="6" rx="2" fill="#111"/><rect x="24" y="18" width="10" height="6" rx="2" fill="#111"/>'; }
+    document.getElementById('vik-avatar').innerHTML = `<svg viewBox="0 0 44 44" width="100%" height="100%">
+      <rect width="44" height="44" fill="${bg}"/>
+      <circle cx="22" cy="24" r="14" fill="#f1c29b" stroke="#222" stroke-width="1.5"/>
+      <path d="M9 17 Q22 5 35 17 L34 12 Q22 4 10 12 Z" fill="#4b5563"/>
+      <path d="${brows}" stroke="#2d2621" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="15" cy="21" r="2" fill="#111"/><circle cx="29" cy="21" r="2" fill="#111"/>
+      <path d="M13 27 Q18 24 22 27 Q26 24 31 27" fill="#4b5563"/>
+      <path d="${mouth}" fill="${mood==='angry'?'#7f1d1d':'none'}" stroke="#222" stroke-width="2.2" stroke-linecap="round"/>
+      ${extra}</svg>`;
+  }
+
+  function vikSay(text, mood = 'neutral', force = false) {
+    const now = performance.now();
+    if (!force && now - S.lastRoastTime < S.roastCooldown) return;
+    S.lastRoastTime = now;
+    const box = document.getElementById('roast-box');
+    document.getElementById('roast-text').textContent = text;
+    box.classList.remove('angry', 'praise');
+    if (mood === 'angry') box.classList.add('angry');
+    if (mood === 'praise') box.classList.add('praise');
+    renderVikFace(mood);
+    if (S.voiceOn && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text); u.rate = 1.05;
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }
+  }
+  function roastEvent(cat, force = false) {
+    if (!ROASTS[cat]) return;
+    const mood = (cat === 'smoothShift' || cat === 'repairDone') ? 'praise' : (cat === 'perfectFood') ? 'chef' : (cat === 'slowFirst' || cat === 'horn') ? 'neutral' : 'angry';
+    vikSay(pick(ROASTS[cat]), mood, force);
+  }
+  function computeGrade() {
+    let sc = 78 + S.stats.smoothShifts * 4 + S.stats.perfectFood * 4 + S.stats.repairsDone * 3 + S.distance * 5;
+    sc -= S.stats.stalls * 6 + S.stats.grinds * 7 + S.stats.moneyShifts * 18 + S.stats.crashes * 10 + S.stats.burntFood * 5 + Math.floor(S.stats.redlineSec * 1.5);
+    return sc >= 105 ? 'S' : sc >= 92 ? 'A' : sc >= 80 ? 'B' : sc >= 68 ? 'C' : sc >= 52 ? 'D' : 'F-';
+  }
+  function fullRoastInspection() {
+    const worstKey = Object.keys(S.parts).sort((a, b) => S.parts[a] - S.parts[b])[0];
+    const issues = [];
+    if (S.stats.moneyShifts) issues.push(`${S.stats.moneyShifts} money shift(s)`);
+    if (S.stats.grinds) issues.push(`${S.stats.grinds} grind(s)`);
+    if (S.stats.stalls) issues.push(`${S.stats.stalls} stall(s)`);
+    if (S.stats.crashes) issues.push(`${S.stats.crashes} crash(es)`);
+    if (S.stats.burntFood) issues.push(`${S.stats.burntFood} burnt BBQ`);
+    if (S.parts[worstKey] < 65) issues.push(`${PART_DEFS[worstKey].name} at ${Math.round(S.parts[worstKey])}%`);
+    if (!issues.length) vikSay(`Grade ${computeGrade()}! ${S.stats.smoothShifts} clean shifts. Not bad!`, 'praise', true);
+    else vikSay(`GRADE ${computeGrade()}: ${issues.slice(0, 2).join(' + ')}! Buy a bus pass.`, 'angry', true);
+    AudioSys.playHorn();
+  }
+  function showToast(text, color = '#fbbf24') {
+    const div = document.createElement('div');
+    div.className = 'toast'; div.style.color = color; div.textContent = text;
+    document.getElementById('toast-layer').appendChild(div);
+    setTimeout(() => div.remove(), 1250);
+  }
+
+  // =========================================================================
+  // 4. THREE.JS 3D WORLD
+  // =========================================================================
+  const canvas = document.getElementById('webgl-canvas');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isMobile, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x5fa8e8);
+  scene.fog = new THREE.FogExp2(0x8ec5f0, 0.0085);
+
+  const camera = new THREE.PerspectiveCamera(58, 16 / 9, 0.1, 280);
+  const camRig = { px: 0, py: 3.2, pz: 6.2, lx: 0, ly: 0.9, lz: -12, fov: 58 };
+
+  scene.add(new THREE.HemisphereLight(0xdbeafe, 0x2f5e34, 1.2));
+  const sun = new THREE.DirectionalLight(0xfff4d6, 1.25); sun.position.set(22, 34, 18); scene.add(sun);
+  const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(8, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffe48a, fog: false }));
+  sunMesh.position.set(-28, 38, -190); scene.add(sunMesh);
+
+  function createRoadTexture() {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 512;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#2d333e'; ctx.fillRect(0, 0, 256, 512);
+    for (let y = 0; y < 512; y += 64) {
+      ctx.fillStyle = (y / 64) % 2 === 0 ? '#dc2626' : '#f1f5f9';
+      ctx.fillRect(0, y, 11, 64); ctx.fillRect(245, y, 11, 64);
+    }
+    ctx.fillStyle = '#e5e7eb';
+    for (let y = 20; y < 512; y += 128) { ctx.fillRect(86, y, 5, 68); ctx.fillRect(165, y, 5, 68); }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(1, 20);
+    return tex;
+  }
+
+  const roadTex = createRoadTexture();
+  const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(13.5, 340), new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.92 }));
+  roadMesh.rotation.x = -Math.PI / 2; roadMesh.position.z = -125; scene.add(roadMesh);
+
+  const grassMesh = new THREE.Mesh(new THREE.PlaneGeometry(340, 360), new THREE.MeshStandardMaterial({ color: 0x2f6d3f, roughness: 1 }));
+  grassMesh.rotation.x = -Math.PI / 2; grassMesh.position.set(0, -0.04, -125); scene.add(grassMesh);
+
+  const props = [];
+  const treeCount = isMobile ? 24 : 42;
+  const treeMat1 = new THREE.MeshStandardMaterial({ color: 0x1b4d2e, flatShading: true });
+  const treeMat2 = new THREE.MeshStandardMaterial({ color: 0x2a6c40, flatShading: true });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d28 });
+  const postMat = new THREE.MeshStandardMaterial({ color: 0xd1d5db });
+  for (let i = 0; i < treeCount; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const z = -210 + i * (230 / treeCount);
+    const g = new THREE.Group();
+    const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.8, 6), trunkMat); tr.position.y = 0.9; g.add(tr);
+    const c1 = new THREE.Mesh(new THREE.ConeGeometry(1.75 + (i % 3) * 0.3, 3.8, 6), i % 3 === 0 ? treeMat1 : treeMat2); c1.position.y = 3.1; g.add(c1);
+    const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.7, 6), treeMat2); c2.position.y = 4.6; g.add(c2);
+    g.position.set(side * (10.5 + (i * 7 % 14)), 0, z); scene.add(g); props.push({ mesh: g, speedMult: 1 });
+    if (i % 3 === 0) {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.95, 0.22), postMat);
+      p.position.set(side * 7.4, 0.48, z); scene.add(p); props.push({ mesh: p, speedMult: 1 });
+    }
+  }
+  const mtMat = new THREE.MeshStandardMaterial({ color: 0x3b4d63, flatShading: true });
+  for (let i = 0; i < 10; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const m = new THREE.Mesh(new THREE.ConeGeometry(18 + (i % 3) * 6, 26 + (i % 3) * 8, 5), mtMat);
+    m.position.set(side * (48 + (i % 3) * 18), 12, -180 + (i * 24));
+    scene.add(m); props.push({ mesh: m, speedMult: 0.28 });
+  }
+
+  // ===== PLAYER CAR =====
+  const carGroup = new THREE.Group(); scene.add(carGroup);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd9480f, metalness: 0.45, roughness: 0.35 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.4 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.7 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, metalness: 0.85, roughness: 0.2 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.42 });
+
+  const rcBox = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.58, 2.75), bodyMat); rcBox.position.set(0, 0.66, 0.82); carGroup.add(rcBox);
+  const bayFloor = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.14, 1.55), darkMat); bayFloor.position.set(0, 0.42, -1.22); carGroup.add(bayFloor);
+  [-0.96, 0.96].forEach(x => { const f = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.58, 1.65), bodyMat); f.position.set(x, 0.66, -1.24); carGroup.add(f); });
+  const fNose = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.48, 0.18), bodyMat); fNose.position.set(0, 0.62, -2.02); carGroup.add(fNose);
+
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.78, 1.75), bodyMat); cabin.position.set(0, 1.32, 0.62); carGroup.add(cabin);
+  const ws = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.64, 0.08), glassMat); ws.position.set(0, 1.32, -0.26); ws.rotation.x = 0.24; carGroup.add(ws);
+  const rg = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.56, 0.08), glassMat); rg.position.set(0, 1.32, 1.51); rg.rotation.x = -0.2; carGroup.add(rg);
+  const rs = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.03, 1.76), stripeMat); rs.position.set(0, 1.72, 0.62); carGroup.add(rs);
+
+  const fb = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.18, 0.24), chromeMat); fb.position.set(0, 0.42, -2.14); carGroup.add(fb);
+  const rb = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.18, 0.24), chromeMat); rb.position.set(0, 0.42, 2.24); carGroup.add(rb);
+  const hlMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+  const tlMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0x7f1d1d, emissiveIntensity: 0.7 });
+  [-0.72, 0.72].forEach(x => {
+    const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12), hlMat); hl.rotation.x = Math.PI / 2; hl.position.set(x, 0.68, -2.12); carGroup.add(hl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.08), tlMat); tl.position.set(x, 0.74, 2.2); carGroup.add(tl);
+  });
+
+  const dashWheel = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.032, 6, 14), new THREE.MeshStandardMaterial({ color: 0x111827 }));
+  dashWheel.position.set(-0.42, 1.12, -0.02); dashWheel.rotation.x = -0.35; carGroup.add(dashWheel);
+
+  const hoodPivot = new THREE.Group(); hoodPivot.position.set(0, 0.96, -0.44); carGroup.add(hoodPivot);
+  const hoodPanel = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.08, 1.62), bodyMat); hoodPanel.position.set(0, 0.02, -0.81); hoodPivot.add(hoodPanel);
+  const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.09, 1.62), stripeMat); hoodStripe.position.set(0, 0.025, -0.81); hoodPivot.add(hoodStripe);
+
+  const wheels = [], frontWheelPivots = [];
+  const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.28, 14); wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.23, 0.23, 0.3, 8); rimGeo.rotateZ(Math.PI / 2);
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.95 });
+  [[-1.08, 0.4, -1.28], [1.08, 0.4, -1.28], [-1.08, 0.4, 1.38], [1.08, 0.4, 1.38]].forEach((pos, idx) => {
+    const piv = new THREE.Group(); piv.position.set(...pos);
+    const w = new THREE.Group(); w.add(new THREE.Mesh(wheelGeo, tireMat)); w.add(new THREE.Mesh(rimGeo, chromeMat));
+    piv.add(w); carGroup.add(piv); wheels.push(w);
+    if (idx < 2) frontWheelPivots.push(piv);
+  });
+
+  // Engine Bay Parts
+  const clickableParts = [], partMeshes = {};
+  function regPart(k, obj) {
+    obj.traverse(ch => { if (ch.isMesh) { ch.userData.partKey = k; clickableParts.push(ch); } });
+    partMeshes[k] = obj; carGroup.add(obj);
+  }
+  const engG = new THREE.Group(); engG.position.set(0, 0.68, -1.16);
+  engG.add(new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.72), new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6, roughness: 0.4 })));
+  const vc = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.16, 0.66), new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7 })); vc.position.y = 0.25; engG.add(vc);
+  const pulley = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 10), chromeMat); pulley.rotation.x = Math.PI / 2; pulley.position.set(0, -0.02, -0.4); engG.add(pulley);
+  regPart('engine', engG);
+
+  const radG = new THREE.Group(); radG.position.set(0, 0.68, -1.82);
+  radG.add(new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.44, 0.14), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7 })));
+  const rCap = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.08, 8), new THREE.MeshStandardMaterial({ color: 0xef4444 })); rCap.position.set(0.42, 0.24, 0); radG.add(rCap);
+  regPart('radiator', radG);
+
+  const batG = new THREE.Group(); batG.position.set(-0.62, 0.64, -1.48);
+  batG.add(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.3, 0.38), new THREE.MeshStandardMaterial({ color: 0x1f2937 })));
+  const tp = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.08, 8), new THREE.MeshStandardMaterial({ color: 0xef4444 })); tp.position.set(-0.08, 0.17, 0.08); batG.add(tp);
+  const tn = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.08, 8), new THREE.MeshStandardMaterial({ color: 0x3b82f6 })); tn.position.set(0.08, 0.17, 0.08); batG.add(tn);
+  regPart('battery', batG);
+
+  const oilG = new THREE.Group(); oilG.position.set(0.58, 0.66, -1.04);
+  oilG.add(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.32, 10), new THREE.MeshStandardMaterial({ color: 0xd97706 })));
+  const oc = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.07, 10), new THREE.MeshStandardMaterial({ color: 0xfacc15 })); oc.position.y = 0.19; oilG.add(oc);
+  regPart('oil', oilG);
+
+  const cluG = new THREE.Group(); cluG.position.set(-0.56, 0.62, -0.84);
+  const clutchDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.12, 14), new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.5 }));
+  clutchDisc.rotation.z = Math.PI / 2; cluG.add(clutchDisc); regPart('clutch', cluG);
+
+  const gbG = new THREE.Group(); gbG.position.set(0, 0.56, -0.68);
+  gbG.add(new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.28, 0.34), new THREE.MeshStandardMaterial({ color: 0x9ca3af, metalness: 0.75 })));
+  regPart('gearbox', gbG);
+
+  const brkG = new THREE.Group(); brkG.position.set(-0.82, 0.54, -1.28);
+  brkG.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, 0.24), new THREE.MeshStandardMaterial({ color: 0xdc2626 })));
+  regPart('brakes', brkG);
+
+  const tirG = new THREE.Group(); tirG.position.set(0.82, 0.54, -1.28);
+  tirG.add(new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 0.26), new THREE.MeshStandardMaterial({ color: 0x334155 })));
+  regPart('tires', tirG);
+
+  // Glowing Manifold Grill
+  const manifoldGroup = new THREE.Group(); manifoldGroup.position.set(0.56, 0.72, -1.42); carGroup.add(manifoldGroup);
+  const maniMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, emissive: 0xea580c, emissiveIntensity: 0.75, metalness: 0.6, roughness: 0.35 });
+  manifoldGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.08, 0.92), maniMat));
+  for (let i = 0; i < 4; i++) {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.42, 8), maniMat);
+    p.rotation.z = Math.PI / 2; p.position.set(-0.22, -0.05, -0.32 + i * 0.21); manifoldGroup.add(p);
+  }
+  const maniLight = new THREE.PointLight(0xff6b1a, 1.4, 4.0); maniLight.position.set(0, 0.35, 0); manifoldGroup.add(maniLight);
+
+  const particles3D = [], maxParticles = isMobile ? 22 : 55;
+  const puffGeo = new THREE.SphereGeometry(0.11, 6, 5);
+  function spawn3DPuff(pos, color = 0xe2e8f0, size = 1, vy = 1.4, life = 1.0) {
+    if (particles3D.length >= maxParticles) return;
+    const m = new THREE.Mesh(puffGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6 }));
+    m.position.copy(pos); m.scale.setScalar(size * 0.6); scene.add(m);
+    particles3D.push({ mesh: m, vx: (Math.random() - 0.5) * 0.5, vy, vz: (Math.random() - 0.5) * 0.5, life, maxLife: life, grow: size * 1.4 });
+  }
+
+  const trafficCars = [], laneXs = [-4.2, 0, 4.2], tCols = [0x2563eb, 0xeab308, 0x16a34a, 0xe2e8f0, 0x9333ea];
+  function spawnTraffic() {
+    const lane = laneXs[Math.floor(Math.random() * 3)];
+    const g = new THREE.Group();
+    const bm = new THREE.MeshStandardMaterial({ color: tCols[Math.floor(Math.random() * tCols.length)], roughness: 0.4 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.62, 4.0), bm); base.position.y = 0.62; g.add(base);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.64, 2.0), bm); cab.position.set(0, 1.24, 0.1); g.add(cab);
+    [-0.65, 0.65].forEach(tx => { const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.08), tlMat); tl.position.set(tx, 0.72, 2.01); g.add(tl); });
+    g.position.set(lane, 0, -150); scene.add(g);
+    trafficCars.push({ group: g, lane, speed: 30 + Math.random() * 44, passed: false });
+  }
+
+  // =========================================================================
+  // 5. 3D BBQ FOOD
+  // =========================================================================
+  const grillSlots = [-0.33, -0.11, 0.11, 0.33];
+  function createFoodMesh(type) {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.75 });
+    if (type === 'shashlik') {
+      const sk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.56, 5), chromeMat); sk.rotation.z = Math.PI / 2; g.add(sk);
+      [-0.14, 0, 0.14].forEach(cx => { const ch = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), mat.clone()); ch.position.x = cx; g.add(ch); });
+    } else if (type === 'steak') { g.add(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.08, 0.18), mat.clone())); }
+    else if (type === 'sausage') { const sg = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.34, 8), mat.clone()); sg.rotation.z = Math.PI / 2; g.add(sg); }
+    else { g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 12), mat.clone())); }
+    return g;
+  }
+  function addFoodToGrill(type) {
+    const used = S.grillItems.map(i => i.slot);
+    let slot = -1; for (let s = 0; s < 4; s++) if (!used.includes(s)) { slot = s; break; }
+    if (slot === -1) { logGrill('<span style="color:#f87171;">Manifold full! Flip/serve first.</span>'); return; }
+    const mesh = createFoodMesh(type);
+    mesh.position.set(0, 0.5, grillSlots[slot]);
+    mesh.traverse(ch => { if (ch.isMesh) ch.userData.grillSlot = slot; });
+    manifoldGroup.add(mesh);
+    G.to(mesh.position, { y: 0.09, duration: 0.32, ease: 'bounce.out' });
+    S.grillItems.push({ slot, type, mesh, side1: 0, side2: 0, flipped: false, burnt: false });
+    logGrill(`Dropped <b>${FOODS[type].icon} ${FOODS[type].name}</b>!`);
+  }
+  function interactGrillSlot(slot) {
+    const idx = S.grillItems.findIndex(it => it.slot === slot); if (idx === -1) return;
+    const item = S.grillItems[idx], def = FOODS[item.type];
+    if (!item.flipped && !item.burnt) {
+      item.flipped = true; AudioSys.playClick();
+      G.to(item.mesh.position, { y: 0.4, duration: 0.16, ease: 'power2.out', onComplete: () => G.to(item.mesh.position, { y: 0.09, duration: 0.2, ease: 'bounce.out' }) });
+      G.to(item.mesh.rotation, { x: Math.PI, duration: 0.35, ease: 'power2.inOut' });
+      logGrill(`Flipped <b>${def.name}</b>!`);
+    } else {
+      const isBurnt = item.burnt || item.side1 > 1.05 || item.side2 > 1.05;
+      const isPerfect = !isBurnt && item.side1 >= 0.58 && item.side1 <= 0.88 && item.side2 >= 0.58 && item.side2 <= 0.88;
+      if (isBurnt) { S.stats.burntFood++; logGrill(`<span style="color:#ef4444;">💀 BURNT ${def.name}!</span>`); roastEvent('burntFood', true); }
+      else if (isPerfect) { S.cash += def.payout; S.bbqEarned += def.payout; S.stats.perfectFood++; S.temp = Math.max(70, S.temp - 6); AudioSys.playCash(); logGrill(`<span style="color:#4ade80;">★ PERFECT +$${def.payout}!</span>`); roastEvent('perfectFood', true); }
+      else { const pay = Math.round(def.payout * (item.side1 < 0.48 || item.side2 < 0.48 ? 0.35 : 0.74)); S.cash += pay; S.bbqEarned += pay; AudioSys.playCash(); logGrill(`Served ${def.name}: +$${pay}`); }
+      const dm = item.mesh; S.grillItems.splice(idx, 1);
+      manifoldGroup.remove(dm);
+    }
+  }
+  function logGrill(html) {
+    const log = document.getElementById('grill-log'); const d = document.createElement('div'); d.innerHTML = html; log.prepend(d);
+    while (log.children.length > 6) log.lastChild.remove();
+  }
+
+  // =========================================================================
+  // 6. CAMERA MODES & RAYCASTING
+  // =========================================================================
+  function moveCameraToMode() {
+    let t;
+    const phonePortrait = window.innerWidth < window.innerHeight;
+    if (S.mode === 'drive') {
+      const cm = CAM_MODES[S.camIdx];
+      document.getElementById('btn-cam').textContent = `🎥 ${cm.toUpperCase()}`;
+      if (cm === 'chase') t = { px: carGroup.position.x * 0.55, py: phonePortrait ? 3.9 : 3.15, pz: phonePortrait ? 7.8 : 6.1, lx: carGroup.position.x * 0.7, ly: 0.85, lz: -12, fov: phonePortrait ? 66 : 58 };
+      else if (cm === 'cockpit') t = { px: carGroup.position.x - 0.38, py: 1.38, pz: 0.48, lx: carGroup.position.x - 0.25, ly: 1.0, lz: -18, fov: 68 };
+      else t = { px: carGroup.position.x, py: 1.24, pz: -0.78, lx: carGroup.position.x, ly: 0.92, lz: -22, fov: 66 };
+      G.to(hoodPivot.rotation, { x: 0, duration: 0.6, ease: 'power2.inOut' });
+    } else if (S.mode === 'garage') {
+      G.to(hoodPivot.rotation, { x: -1.18, duration: 0.75, ease: 'back.out(1.2)' });
+      t = phonePortrait
+        ? { px: carGroup.position.x + 0.35, py: 2.85, pz: -2.95, lx: carGroup.position.x, ly: 0.25, lz: -1.15, fov: 56 }
+        : { px: carGroup.position.x + 1.05, py: 2.5, pz: -2.4, lx: carGroup.position.x + 0.35, ly: 0.64, lz: -1.2, fov: 52 };
+    } else {
+      G.to(hoodPivot.rotation, { x: -1.2, duration: 0.75, ease: 'back.out(1.2)' });
+      t = phonePortrait
+        ? { px: carGroup.position.x + 1.9, py: 2.05, pz: -1.85, lx: carGroup.position.x + 0.56, ly: 0.48, lz: -1.42, fov: 50 }
+        : { px: carGroup.position.x + 1.85, py: 1.65, pz: -1.65, lx: carGroup.position.x + 0.58, ly: 0.74, lz: -1.42, fov: 46 };
+    }
+    G.to(camRig, {
+      px: t.px, py: t.py, pz: t.pz, lx: t.lx, ly: t.ly, lz: t.lz, fov: t.fov,
+      duration: 0.8, ease: 'power3.inOut',
+      onUpdate: () => { camera.fov = camRig.fov; camera.updateProjectionMatrix(); }
+    });
+  }
+
+  function setMode(mode) {
+    S.mode = mode;
+    document.getElementById('h-shifter').classList.remove('mobile-popup');
+    document.getElementById('drive-hud').style.display = mode === 'drive' ? 'block' : 'none';
+    document.getElementById('garage-panel').classList.toggle('active', mode === 'garage');
+    document.getElementById('bbq-panel').classList.toggle('active', mode === 'bbq');
+    const b = document.getElementById('scene-badge');
+    if (mode === 'drive') b.style.display = 'none';
+    else if (mode === 'garage') { b.style.display = 'block'; b.textContent = '🔧 TAP 3D PARTS'; renderGarage(); }
+    else { b.style.display = 'block'; b.textContent = '🥩 TAP 3D MEAT'; }
+    document.getElementById('btn-mode-drive').classList.toggle('active', mode === 'drive');
+    document.getElementById('btn-mode-garage').classList.toggle('active', mode === 'garage');
+    document.getElementById('btn-mode-bbq').classList.toggle('active', mode === 'bbq');
+    moveCameraToMode();
+  }
+
+  // Raycast tap on 3D canvas (garage parts & BBQ meat)
+  const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
+  function raycastAt(clientX, clientY) {
+    if (S.mode === 'drive') return;
+    const r = canvas.getBoundingClientRect();
+    pointer.x = ((clientX - r.left) / r.width) * 2 - 1;
+    pointer.y = -((clientY - r.top) / r.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    if (S.mode === 'garage') {
+      const hits = raycaster.intersectObjects(clickableParts, false);
+      if (hits.length) selectPart(hits[0].object.userData.partKey);
+    } else if (S.mode === 'bbq') {
+      const meshes = []; S.grillItems.forEach(it => it.mesh.traverse(c => { if (c.isMesh) meshes.push(c); }));
+      const hits = raycaster.intersectObjects(meshes, false);
+      if (hits.length) interactGrillSlot(hits[0].object.userData.grillSlot);
+    }
+  }
+  canvas.addEventListener('click', (e) => { AudioSys.init(); raycastAt(e.clientX, e.clientY); });
+
+  // =========================================================================
+  // 7. TRANSMISSION & PHYSICS
+  // =========================================================================
+  const SLOT_COORDS = { '1': [25,25], '3': [62,25], '5': [99,25], '0': [62,72], '2': [25,119], '4': [62,119], '-1': [99,119] };
+  function updateShifterUI() {
+    const [x, y] = SLOT_COORDS[String(S.gear)];
+    const knob = document.getElementById('shift-knob');
+    knob.style.left = x + 'px'; knob.style.top = y + 'px';
+    knob.textContent = S.gear === 0 ? 'N' : S.gear === -1 ? 'R' : S.gear;
+    document.querySelectorAll('.gear-slot').forEach(el => el.classList.toggle('active', Number(el.dataset.gear) === S.gear));
+  }
+  function attemptShift(target) {
+    if (!S.started) return; target = Number(target);
+    if (target === S.gear) return;
+    if (target === 0) { S.gear = 0; AudioSys.playClick(); updateShifterUI(); return; }
+    if (target === -1 && S.speed > 12) {
+      S.parts.gearbox = Math.max(5, S.parts.gearbox - 12); S.stats.grinds++; S.shake = 0.35;
+      AudioSys.playGrind(); showToast('REVERSE CRUNCH!', '#ef4444'); roastEvent('grind', true); return;
+    }
+    if (S.clutch <= 0.55 && S.engineOn) {
+      S.parts.gearbox = Math.max(5, S.parts.gearbox - (S.preset === 'brutal' ? 9 : 6));
+      S.stats.grinds++; S.shake = 0.24; AudioSys.playGrind();
+      showToast('GRIND! HOLD CLU!', '#ef4444'); roastEvent('grind', true); return;
+    }
+    const predRpm = Math.abs(S.speed) * Math.abs(GEAR_RATIOS[target]) * 33;
+    if (S.engineOn && predRpm > 7400 && Math.abs(S.speed) > 15) {
+      S.gear = target; S.rpm = Math.min(9500, predRpm);
+      S.parts.engine = Math.max(5, S.parts.engine - 18); S.parts.gearbox = Math.max(5, S.parts.gearbox - 12);
+      S.temp = Math.min(130, S.temp + 12); S.stats.moneyShifts++; S.shake = 0.5;
+      AudioSys.playGrind(); AudioSys.playCrash();
+      showToast('💥 MONEY SHIFT!', '#ef4444'); roastEvent('moneyShift', true); updateShifterUI(); return;
+    }
+    const prev = S.gear; S.gear = target; AudioSys.playClick(); updateShifterUI();
+    if (S.engineOn && prev >= 1 && target === prev + 1 && S.speed > 12 && S.rpm > 2400 && S.rpm < 6100) {
+      S.stats.smoothShifts++; S.cash += 8; showToast('✓ CLEAN SHIFT +$8', '#22c55e');
+      if (Math.random() < 0.35) roastEvent('smoothShift');
+    }
+  }
+  function shiftSequential(d) {
+    const ord = [-1, 0, 1, 2, 3, 4, 5];
+    attemptShift(ord[Math.max(0, Math.min(ord.length - 1, ord.indexOf(S.gear) + d))]);
+  }
+  function toggleIgnition() {
+    if (S.engineOn) { S.engineOn = false; S.rpm = 0; S.stallBanner = false; AudioSys.playClick(); return; }
+    if (S.cranking > 0) return;
+    if (S.gear !== 0 && S.clutch < 0.55) { S.shake = 0.16; AudioSys.playStall(); showToast('HOLD CLU or SHIFT TO N!', '#f59e0b'); roastEvent('startFail', true); return; }
+    if (S.parts.battery <= 8) { AudioSys.playCrank(); showToast('DEAD BATTERY! Fix in REPAIR', '#ef4444'); roastEvent('startFail', true); return; }
+    S.cranking = 0.5 + (100 - S.parts.battery) * 0.012; AudioSys.playCrank();
+  }
+
+  function updatePhysics(dt) {
+    const wearMult = S.preset === 'brutal' ? 1.55 : S.preset === 'fresh' ? 0.65 : 1.0;
+    const wc = isHeld('clutch') ? 1 : 0;
+    S.clutch += (wc - S.clutch) * Math.min(1, dt * (wc > S.clutch ? 10.5 : (isMobile ? 2.4 : 3.2)));
+    S.throttle += ((isHeld('gas') ? 1 : 0) - S.throttle) * Math.min(1, dt * 8);
+    S.brake += ((isHeld('brake') ? 1 : 0) - S.brake) * Math.min(1, dt * 9);
+
+    const si = (isHeld('right') ? 1 : 0) - (isHeld('left') ? 1 : 0);
+    if (si !== 0) S.steer = Math.max(-1, Math.min(1, S.steer + si * dt * 4.4));
+    else if (!wheelDragging) S.steer *= Math.pow(0.05, dt);
+
+    if (S.cranking > 0) {
+      S.cranking -= dt; S.rpm = 270;
+      S.parts.battery = Math.max(2, S.parts.battery - dt * 1.4 * wearMult);
+      if (S.cranking <= 0) {
+        if (Math.random() < (S.parts.engine < 25 ? 0.45 : S.parts.battery < 22 ? 0.3 : 0)) {
+          S.rpm = 0; showToast('MISFIRE — Retry!', '#ef4444'); roastEvent('startFail', true);
+        } else { S.engineOn = true; S.stallBanner = false; S.rpm = 940; showToast('STARTED!', '#22c55e'); }
+      }
+    }
+
+    const gr = GEAR_RATIOS[S.gear], absR = Math.abs(gr);
+    const disengaged = S.gear === 0 || S.clutch > 0.72;
+    const wheelRpm = S.speed * gr * 33;
+    let driveForce = 0;
+
+    if (S.engineOn) {
+      const idle = 880 + (S.parts.engine < 45 ? Math.sin(performance.now() * 0.03) * 160 : 0);
+      const engH = 0.52 + (S.parts.engine / 100) * 0.48;
+      const cluH = 0.48 + (S.parts.clutch / 100) * 0.52;
+      if (disengaged) {
+        const tgt = idle + S.throttle * 6500;
+        S.rpm += (tgt - S.rpm) * Math.min(1, dt * (tgt > S.rpm ? 7.5 : 3.6));
+      } else {
+        const eng = Math.max(0, Math.min(1, 1 - S.clutch / 0.72));
+        const free = idle + S.throttle * 5800;
+        const cpl = Math.abs(wheelRpm);
+        const tq = 0.55 + 0.65 * Math.sin(Math.max(0, Math.min(1, (S.rpm - 500) / 6200)) * Math.PI);
+        let slip = 1.0;
+        if (eng > 0.15 && eng < 0.85 && S.throttle > 0.25) {
+          S.clutchHeat = Math.min(100, S.clutchHeat + dt * 22 * eng);
+          S.parts.clutch = Math.max(5, S.parts.clutch - dt * 1.4 * wearMult);
+          if (S.clutchHeat > 72) roastEvent('clutchHeat');
+        } else S.clutchHeat = Math.max(0, S.clutchHeat - dt * 12);
+        if (S.parts.clutch < 40 && S.throttle > 0.7) { slip = 0.55 + S.parts.clutch / 100; S.rpm += (free - S.rpm) * Math.min(1, dt * 4); }
+        driveForce = Math.sign(gr) * S.throttle * tq * absR * 14.5 * eng * slip * engH * cluH;
+        if (S.throttle < 0.08 && Math.abs(S.speed) > 4) driveForce -= Math.sign(S.speed) * absR * 3.8 * eng;
+        S.rpm += ((eng * cpl + (1 - eng) * free) - S.rpm) * Math.min(1, dt * 11);
+
+        if (eng > 0.62 && cpl < 500 && !(S.throttle > 0.35 && S.clutch > 0.22)) {
+          S.engineOn = false; S.rpm = 0; S.stallBanner = true; S.stats.stalls++; S.shake = 0.25;
+          AudioSys.playStall(); showToast('STALLED!', '#ef4444'); roastEvent('stall', true);
+        }
+      }
+      if (S.rpm > 6500) {
+        S.rpm = 6500 + (Math.random() - 0.5) * 190; S.stats.redlineSec += dt;
+        S.parts.engine = Math.max(5, S.parts.engine - dt * (S.parts.oil < 40 ? 4.4 : 2.2) * wearMult);
+        S.temp += dt * 4.2;
+        if (S.stats.redlineSec > 2 && Math.random() < dt * 0.6) roastEvent('redline');
+      }
+      if (S.gear === 1 && S.speed > 36 && Math.random() < dt * 0.4) roastEvent('slowFirst');
+      S.fuel = Math.max(0, S.fuel - dt * (0.03 + S.throttle * 0.14));
+      S.parts.oil = Math.max(5, S.parts.oil - dt * (0.1 + (S.rpm / 6500) * 0.2) * wearMult);
+      S.parts.battery = Math.min(100, S.parts.battery + dt * 0.25);
+      if (S.fuel <= 0.1) { S.fuel = 100; S.cash = Math.max(0, S.cash - 15); vikSay("Out of gas! $15 refill.", 'angry', true); }
+
+      const radF = 0.35 + (S.parts.radiator / 100) * 0.65;
+      if (S.mode === 'drive') S.temp = Math.max(60, Math.min(132, S.temp + (((S.rpm / 6500) * 3.8 + S.throttle * 1.4) - (1.6 + Math.abs(S.speed) * 0.032) * radF) * dt * 2.1));
+      if (S.temp > 108) {
+        S.parts.engine = Math.max(5, S.parts.engine - dt * 1.5 * wearMult);
+        S.parts.radiator = Math.max(5, S.parts.radiator - dt * 1.0 * wearMult);
+        if (Math.random() < dt * 0.6) roastEvent('overheat');
+      }
+    } else {
+      S.rpm = Math.max(0, S.rpm - dt * 1600);
+      if (S.mode === 'drive') S.temp = Math.max(38, S.temp - dt * 1.4);
+    }
+
+    if (S.mode === 'drive') {
+      let sd = driveForce - (S.speed * Math.abs(S.speed) * 0.0022 + S.speed * 0.14);
+      if (Math.abs(S.roadX) > 5.8) {
+        sd -= S.speed * 0.9;
+        if (Math.abs(S.speed) > 15) { S.shake = Math.max(S.shake, 0.05); S.parts.tires = Math.max(5, S.parts.tires - dt * 1.3 * wearMult); if (Math.random() < dt * 0.45) roastEvent('offroad'); }
+      }
+      if (S.brake > 0.05) {
+        const bp = (0.45 + (S.parts.brakes / 100) * 0.55) * 68;
+        if (Math.abs(S.speed) <= bp * S.brake * dt) S.speed = 0; else sd -= Math.sign(S.speed) * bp * S.brake;
+        if (Math.abs(S.speed) > 25) S.parts.brakes = Math.max(5, S.parts.brakes - dt * 0.4 * wearMult);
+      }
+      if (S.handbrake) {
+        if (Math.abs(S.speed) <= 55 * dt) S.speed = 0; else sd -= Math.sign(S.speed) * 55;
+        if (S.throttle > 0.4 && Math.abs(S.speed) > 10) roastEvent('handbrakeDrive');
+      }
+      S.speed = Math.max(-45, Math.min(185, S.speed + sd * dt));
+      if (Math.abs(S.speed) < 0.25 && S.throttle < 0.05) S.speed = 0;
+
+      const mps = S.speed / 3.6;
+      S.roadPos += mps * dt;
+      if (mps > 0) S.distance += (mps * dt) / 1000;
+
+      roadTex.offset.y += (mps * dt) * 0.06;
+      for (const p of props) {
+        p.mesh.position.z += mps * dt * p.speedMult;
+        if (p.mesh.position.z > 28) p.mesh.position.z -= 235;
+        if (p.mesh.position.z < -215) p.mesh.position.z += 235;
+      }
+
+      const grip = 0.65 + (S.parts.tires / 100) * 0.35;
+      const wobble = S.parts.tires < 55 ? Math.sin(performance.now() * 0.015) * (55 - S.parts.tires) * 0.015 : 0;
+      S.roadX = Math.max(-9.2, Math.min(9.2, S.roadX + (S.steer + wobble) * Math.min(1.4, Math.abs(mps) / 10) * 7.8 * grip * dt));
+      carGroup.position.x = S.roadX;
+      carGroup.rotation.y = -S.steer * Math.min(0.2, Math.abs(mps) * 0.012);
+      carGroup.rotation.z = -S.steer * Math.min(0.06, Math.abs(mps) * 0.004);
+      carGroup.rotation.x = Math.max(-0.04, Math.min(0.04, -sd * 0.0008));
+
+      S.nextTrafficDist -= Math.max(0, mps * dt);
+      if (S.nextTrafficDist <= 0 && Math.abs(S.speed) > 12) {
+        spawnTraffic(); S.nextTrafficDist = S.preset === 'brutal' ? 40 + Math.random() * 40 : 65 + Math.random() * 65;
+      }
+      for (let i = trafficCars.length - 1; i >= 0; i--) {
+        const tc = trafficCars[i];
+        tc.group.position.z += ((S.speed - tc.speed) / 3.6) * dt;
+        if (!tc.passed && tc.group.position.z > 2 && tc.group.position.z < 12) {
+          tc.passed = true; if (S.speed > tc.speed + 8) { S.cash += 12; showToast('OVERTAKE +$12', '#38bdf8'); }
+        }
+        if (Math.abs(tc.group.position.z) < 3.6 && Math.abs(tc.lane - S.roadX) < 1.85) {
+          S.speed *= 0.22; S.shake = 0.52; S.stats.crashes++;
+          S.parts.radiator = Math.max(5, S.parts.radiator - 12); S.parts.engine = Math.max(5, S.parts.engine - 8);
+          scene.remove(tc.group); trafficCars.splice(i, 1);
+          AudioSys.playCrash(); showToast('💥 CRASH!', '#ef4444'); roastEvent('crash', true); continue;
+        }
+        if (tc.group.position.z > 26 || tc.group.position.z < -195) { scene.remove(tc.group); trafficCars.splice(i, 1); }
+      }
+
+      for (const w of wheels) w.rotation.x -= (mps * dt) / 0.4;
+      for (const fp of frontWheelPivots) fp.rotation.y = -S.steer * 0.42;
+
+      const cyc = (S.distance * 0.16) % 1;
+      const curSky = new THREE.Color(0x5fa8e8).lerp(new THREE.Color(0x4c1d45), cyc < 0.5 ? cyc * 2 : (1 - cyc) * 2);
+      scene.background.copy(curSky); scene.fog.color.copy(curSky);
+      sunMesh.position.y = 42 - (cyc < 0.5 ? cyc * 55 : (1 - cyc) * 55);
+    }
+
+    pulley.rotation.y += (S.rpm / 600) * dt * 2.5;
+    clutchDisc.rotation.x += (S.rpm / 700) * dt * 2.0;
+    dashWheel.rotation.z = -S.steer * 2.3;
+    engG.position.y = 0.68 + (S.engineOn ? Math.sin(performance.now() * 0.08) * 0.008 * (1 + S.throttle) : 0);
+
+    const heatNorm = Math.max(0.1, Math.min(1, (S.temp - 40) / 85));
+    maniMat.emissiveIntensity = 0.15 + heatNorm * 1.45;
+    maniLight.intensity = heatNorm * 2.4;
+
+    if ((S.temp > 98 || S.parts.engine < 35) && Math.random() < dt * (S.temp > 108 ? 6 : 2.8)) {
+      spawn3DPuff(new THREE.Vector3(carGroup.position.x + (Math.random() - 0.5) * 0.5, 1.02, -1.65), 0xe2e8f0, 1.15, 1.6, 1.0);
+    }
+    for (let i = particles3D.length - 1; i >= 0; i--) {
+      const p = particles3D[i]; p.life -= dt;
+      p.mesh.position.x += p.vx * dt; p.mesh.position.y += p.vy * dt; p.mesh.position.z += p.vz * dt;
+      const f = Math.max(0, p.life / p.maxLife);
+      p.mesh.material.opacity = f * 0.6; p.mesh.scale.setScalar(0.6 + (1 - f) * p.grow);
+      if (p.life <= 0) { scene.remove(p.mesh); particles3D.splice(i, 1); }
+    }
+
+    const hMult = Math.max(0.45, (S.temp - 35) / 58);
+    AudioSys.updateSizzle(S.mode === 'bbq' ? S.grillItems.length : 0, S.temp);
+    for (const it of S.grillItems) {
+      const def = FOODS[it.type];
+      if (!it.flipped) it.side1 += def.rate * hMult * dt; else it.side2 += def.rate * hMult * dt;
+      if (it.side1 > 1.05 || it.side2 > 1.05) it.burnt = true;
+      const d = it.flipped ? it.side2 : it.side1;
+      const col = it.burnt ? 0x18181b : d >= 0.58 ? 0xb45309 : 0x991b1b;
+      it.mesh.traverse(c => { if (c.isMesh && c.material !== chromeMat) c.material.color.setHex(col); });
+    }
+    if (S.mode === 'bbq') renderGrillUI();
+
+    S.shake = Math.max(0, S.shake - dt * 1.4);
+    if (S.mode === 'drive') {
+      const cm = CAM_MODES[S.camIdx];
+      const desiredX = cm === 'chase' ? S.roadX * 0.62 : cm === 'cockpit' ? S.roadX - 0.38 : S.roadX;
+      camera.position.set(desiredX + (Math.random() - 0.5) * S.shake, camRig.py + (Math.random() - 0.5) * S.shake, camRig.pz);
+      camera.lookAt(cm === 'chase' ? S.roadX * 0.78 : desiredX + 0.08, camRig.ly, camRig.lz);
+    } else {
+      camera.position.set(camRig.px + (Math.random() - 0.5) * S.shake, camRig.py + (Math.random() - 0.5) * S.shake, camRig.pz);
+      camera.lookAt(camRig.lx, camRig.ly, camRig.lz);
+    }
+
+    AudioSys.updateEngine(S.rpm, S.throttle, S.engineOn, S.mode === 'drive');
+
+    document.getElementById('hud-cash').textContent = `$${Math.floor(S.cash)}`;
+    document.getElementById('hud-dist').textContent = `${S.distance.toFixed(1)}`;
+    document.getElementById('hud-grade').textContent = computeGrade();
+    document.getElementById('mt-speed').textContent = Math.round(Math.abs(S.speed));
+    document.getElementById('mt-gear').textContent = S.gear === 0 ? 'N' : S.gear === -1 ? 'R' : S.gear;
+    const rpmFill = document.getElementById('mt-rpm-fill');
+    rpmFill.style.width = Math.min(100, (S.rpm / 7500) * 100) + '%';
+    rpmFill.style.background = S.rpm > 6200 ? '#ef4444' : S.rpm > 4500 ? '#f59e0b' : '#22c55e';
+    document.getElementById('mt-rpm-lbl').textContent = `${(S.rpm / 1000).toFixed(1)}k`;
+    const mtTemp = document.getElementById('mt-temp');
+    mtTemp.textContent = Math.round(S.temp);
+    mtTemp.style.color = S.temp > 104 ? '#ef4444' : '#7dd3fc';
+
+    document.getElementById('stalled-banner').style.display = (S.stallBanner && S.mode === 'drive') ? 'block' : 'none';
+    document.getElementById('steering-wheel').style.transform = `rotate(${S.steer * 145}deg)`;
+    const ign = document.getElementById('ignition-btn');
+    ign.classList.toggle('running', S.engineOn);
+    ign.innerHTML = S.engineOn ? 'STOP<br>ENG' : 'START<br>ENG';
+    document.getElementById('btn-mode-bbq').classList.toggle('hot', S.temp > 100);
+
+    document.getElementById('meter-clutch').style.height = (S.clutch * 100) + '%';
+    document.getElementById('meter-brake').style.height = (S.brake * 100) + '%';
+    document.getElementById('meter-gas').style.height = (S.throttle * 100) + '%';
+
+    const setLed = (id, st) => document.getElementById(id).className = 'warn-led' + (st === 'r' ? ' on-red' : st === 'a' ? ' on-amber' : '');
+    setLed('led-eng', S.parts.engine < 35 ? 'r' : S.parts.engine < 65 ? 'a' : '');
+    setLed('led-temp', S.temp > 106 ? 'r' : S.temp > 96 ? 'a' : '');
+    setLed('led-oil', S.parts.oil < 30 ? 'r' : S.parts.oil < 55 ? 'a' : '');
+    setLed('led-bat', S.parts.battery < 30 ? 'r' : S.parts.battery < 55 ? 'a' : '');
+    setLed('led-clutch', S.clutchHeat > 70 ? 'r' : S.parts.clutch < 45 ? 'a' : '');
+    setLed('led-brk', S.handbrake ? 'r' : S.parts.brakes < 45 ? 'a' : '');
+  }
+
+  function renderGrillUI() {
+    document.getElementById('grill-temp-val').textContent = `${Math.round(S.temp)}°C`;
+    document.getElementById('grill-temp-bar').style.width = Math.min(100, (S.temp / 130) * 100) + '%';
+    document.getElementById('grill-cash-earned').textContent = `$${S.bbqEarned}`;
+    const box = document.getElementById('grill-status-list'); box.innerHTML = '';
+    S.grillItems.forEach(it => {
+      const d = FOODS[it.type], btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'grill-slot-card';
+      btn.addEventListener('click', () => { AudioSys.init(); interactGrillSlot(it.slot); });
+      const col = v => v > 1.0 ? '#ef4444' : (v >= 0.58 && v <= 0.88 ? '#4ade80' : '#f59e0b');
+      btn.innerHTML = `<div style="display:flex;justify-content:space-between;font-weight:800;">
+        <span>${d.icon} ${d.name}</span>
+        <span style="color:${it.burnt?'#ef4444':'#fde68a'};">${it.burnt?'TOSS!':it.flipped?'SERVE':'FLIP'}</span></div>
+        <div class="mini-bars">
+          <div class="gbar"><div class="gbar-target"></div><div class="gbar-fill" style="width:${Math.min(100,it.side1*100)}%;background:${col(it.side1)};"></div></div>
+          <div class="gbar"><div class="gbar-target"></div><div class="gbar-fill" style="width:${Math.min(100,it.side2*100)}%;background:${col(it.side2)};"></div></div>
+        </div>`;
+      box.appendChild(btn);
+    });
+  }
+
+  // =========================================================================
+  // 8. GARAGE REPAIR
+  // =========================================================================
+  const hpCol = v => v >= 75 ? '#22c55e' : v >= 45 ? '#f59e0b' : '#ef4444';
+  function renderGarage() {
+    const keys = Object.keys(PART_DEFS); let tot = 0;
+    const list = document.getElementById('parts-list'); list.innerHTML = '';
+    keys.forEach(k => {
+      const hp = Math.round(S.parts[k]); tot += hp;
+      const c = document.createElement('button'); c.type = 'button';
+      c.className = 'part-card' + (S.selectedPart === k ? ' selected' : '');
+      c.innerHTML = `<div class="pname"><span>${PART_DEFS[k].name}</span><span style="color:${hpCol(hp)};">${hp}%</span></div>
+        <div class="part-bar"><div class="part-bar-fill" style="width:${hp}%;background:${hpCol(hp)};"></div></div>`;
+      c.addEventListener('click', () => { AudioSys.init(); selectPart(k); });
+      list.appendChild(c);
+    });
+    const avg = Math.round(tot / keys.length);
+    const oh = document.getElementById('bay-overall-hp'); oh.textContent = `${avg}%`; oh.style.color = hpCol(avg);
+    const def = PART_DEFS[S.selectedPart], hp = Math.round(S.parts[S.selectedPart]);
+    document.getElementById('work-title').textContent = `${def.name} — ${hp}%`;
+    document.getElementById('work-desc').textContent = def.desc;
+    const cost = Math.max(12, Math.round(def.cost * ((100 - hp) / 100) + 10));
+    const buy = document.getElementById('btn-buy-fix');
+    buy.textContent = hp >= 99 ? '✓ Fresh!' : `💰 OEM ($${cost})`;
+    buy.disabled = hp >= 99 || S.cash < cost; buy.style.opacity = buy.disabled ? 0.5 : 1;
+    const diy = document.getElementById('btn-diy-fix'); diy.disabled = hp >= 95; diy.style.opacity = diy.disabled ? 0.5 : 1;
+  }
+  function selectPart(k) {
+    S.selectedPart = k;
+    const m = partMeshes[k];
+    if (m) G.fromTo(m.scale, { x: 1.2, y: 1.2, z: 1.2 }, { x: 1, y: 1, z: 1, duration: 0.35, ease: 'elastic.out(1.2,0.4)' });
+    document.getElementById('minigame-area').innerHTML = `<div style="color:var(--muted);font-size:11px;text-align:center;">Tap <b>DIY (Free)</b> or <b>OEM</b>!</div>`;
+    renderGarage();
+  }
+  onTap(document.getElementById('btn-diy-fix'), () => {
+    if (S.parts[S.selectedPart] >= 95) return;
+    S.diyBolts = [0, 0, 0, 0];
+    const area = document.getElementById('minigame-area');
+    area.innerHTML = `<div style="font-size:10.5px;font-weight:800;color:#fcd34d;">Tap all 4 bolts twice!</div><div class="bolts-row" id="bolts-row"></div>`;
+    const row = document.getElementById('bolts-row');
+    S.diyBolts.forEach((_, idx) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'bolt-btn'; b.textContent = 'HEX';
+      b.addEventListener('click', () => {
+        AudioSys.init();
+        if (S.diyBolts[idx] >= 2) return;
+        S.diyBolts[idx]++; AudioSys.playWrench();
+        b.style.transform = `rotate(${S.diyBolts[idx] * 90}deg)`;
+        if (S.diyBolts[idx] === 2) { b.classList.add('done'); b.textContent = 'OK'; }
+        if (S.diyBolts.every(v => v >= 2)) {
+          S.parts[S.selectedPart] = Math.min(95, S.parts[S.selectedPart] + 26);
+          if (S.selectedPart === 'radiator') S.temp = Math.max(70, S.temp - 20);
+          S.stats.repairsDone++; AudioSys.playCash();
+          area.innerHTML = `<div style="color:#4ade80;font-weight:900;font-size:13px;">✓ PATCHED (+26%)</div>`;
+          roastEvent('repairDone', true); selectPart(S.selectedPart);
+        }
+      });
+      row.appendChild(b);
+    });
+  });
+  onTap(document.getElementById('btn-buy-fix'), () => {
+    const k = S.selectedPart, hp = Math.round(S.parts[k]);
+    const cost = Math.max(12, Math.round(PART_DEFS[k].cost * ((100 - hp) / 100) + 10));
+    if (hp >= 99 || S.cash < cost) return;
+    S.cash -= cost; S.parts[k] = 100; if (k === 'radiator') S.temp = 75;
+    S.stats.repairsDone++; AudioSys.playWrench(); AudioSys.playCash();
+    document.getElementById('minigame-area').innerHTML = `<div style="color:#4ade80;font-weight:900;font-size:13px;">✓ OEM INSTALLED (100%)</div>`;
+    vikSay(`Fresh ${PART_DEFS[k].name}! Don't break it!`, 'praise', true);
+    selectPart(k);
+  });
+
+  // =========================================================================
+  // 9. DESKTOP ANALOG GAUGES
+  // =========================================================================
+  const gCanvas = document.getElementById('gauges-canvas'), gCtx = gCanvas.getContext('2d');
+  function drawGauge(cx, cy, r, val, maxVal, title, redFrom, ticks) {
+    gCtx.beginPath(); gCtx.arc(cx, cy, r, 0, Math.PI * 2); gCtx.fillStyle = '#0e1116'; gCtx.fill();
+    gCtx.lineWidth = 4; gCtx.strokeStyle = '#475569'; gCtx.stroke();
+    const sA = Math.PI * 0.75, span = Math.PI * 1.5;
+    if (redFrom !== null) { gCtx.beginPath(); gCtx.arc(cx, cy, r - 9, sA + (redFrom / maxVal) * span, sA + span); gCtx.strokeStyle = '#dc2626'; gCtx.lineWidth = 7; gCtx.stroke(); }
+    for (let i = 0; i <= ticks; i++) {
+      const f = i / ticks, a = sA + f * span;
+      gCtx.strokeStyle = (redFrom !== null && f * maxVal >= redFrom) ? '#f87171' : '#cbd5e1';
+      gCtx.lineWidth = 2; gCtx.beginPath(); gCtx.moveTo(cx + Math.cos(a) * (r - 6), cy + Math.sin(a) * (r - 6)); gCtx.lineTo(cx + Math.cos(a) * (r - 14), cy + Math.sin(a) * (r - 14)); gCtx.stroke();
+      gCtx.fillStyle = '#e2e8f0'; gCtx.font = 'bold 8.5px sans-serif'; gCtx.textAlign = 'center'; gCtx.textBaseline = 'middle';
+      gCtx.fillText(maxVal === 8000 ? Math.round(f * 8) : Math.round(f * maxVal), cx + Math.cos(a) * (r - 24), cy + Math.sin(a) * (r - 24));
+    }
+    gCtx.fillStyle = '#94a3b8'; gCtx.font = 'bold 8px sans-serif'; gCtx.fillText(title, cx, cy - 17);
+    gCtx.fillStyle = '#f8fafc'; gCtx.font = 'bold 14px monospace'; gCtx.fillText(Math.round(val), cx, cy + 21);
+    const na = sA + (Math.max(0, Math.min(maxVal, val)) / maxVal) * span;
+    gCtx.strokeStyle = '#f97316'; gCtx.lineWidth = 2.6; gCtx.beginPath(); gCtx.moveTo(cx - Math.cos(na) * 10, cy - Math.sin(na) * 10); gCtx.lineTo(cx + Math.cos(na) * (r - 12), cy + Math.sin(na) * (r - 12)); gCtx.stroke();
+    gCtx.fillStyle = '#f1f5f9'; gCtx.beginPath(); gCtx.arc(cx, cy, 5, 0, Math.PI * 2); gCtx.fill();
+  }
+  function renderGauges() {
+    if (window.innerWidth <= 920 || window.innerHeight <= 520) return;
+    gCtx.clearRect(0, 0, gCanvas.width, gCanvas.height);
+    drawGauge(64, 62, 54, Math.min(8000, S.rpm), 8000, 'RPM', 6200, 8);
+    drawGauge(194, 62, 54, Math.abs(S.speed), 180, 'KM/H', 150, 9);
+    const bar = (x, w, v, mn, mx, lbl, col) => {
+      gCtx.fillStyle = '#1e242e'; gCtx.fillRect(x, 130, w, 10);
+      gCtx.fillStyle = col; gCtx.fillRect(x, 130, w * Math.max(0, Math.min(1, (v - mn) / (mx - mn))), 10);
+      gCtx.strokeStyle = '#475569'; gCtx.strokeRect(x, 130, w, 10);
+      gCtx.fillStyle = '#cbd5e1'; gCtx.font = 'bold 9px sans-serif'; gCtx.textAlign = 'left';
+      gCtx.fillText(`${lbl}: ${Math.round(v)}`, x, 123);
+    };
+    bar(10, 108, S.temp, 30, 130, 'TEMP °C', S.temp > 102 ? '#ef4444' : '#38bdf8');
+    bar(140, 108, S.fuel, 0, 100, 'FUEL %', S.fuel < 20 ? '#ef4444' : '#22c55e');
+  }
+
+  // =========================================================================
+  // 10. WIRE ALL BUTTONS, KEYS, RESIZE & LOOP
+  // =========================================================================
+  function resize() {
+    const vp = document.getElementById('viewport');
+    const w = vp.clientWidth, h = vp.clientHeight;
+    if (w === 0 || h === 0) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+    if (S.started) moveCameraToMode();
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 200));
+
+  bindHoldControl(document.getElementById('pedal-clutch'), 'clutch');
+  bindHoldControl(document.getElementById('pedal-brake'), 'brake');
+  bindHoldControl(document.getElementById('pedal-gas'), 'gas');
+  bindHoldControl(document.getElementById('btn-steer-left'), 'left');
+  bindHoldControl(document.getElementById('btn-steer-right'), 'right');
+
+  onTap(document.getElementById('btn-shift-up'), () => shiftSequential(1));
+  onTap(document.getElementById('btn-shift-down'), () => shiftSequential(-1));
+  onTap(document.getElementById('btn-toggle-hgate'), () => document.getElementById('h-shifter').classList.toggle('mobile-popup'));
+  onTap(document.getElementById('btn-mode-drive'), () => setMode('drive'));
+  onTap(document.getElementById('btn-mode-garage'), () => setMode('garage'));
+  onTap(document.getElementById('btn-mode-bbq'), () => setMode('bbq'));
+  onTap(document.getElementById('btn-cam'), () => { S.camIdx = (S.camIdx + 1) % CAM_MODES.length; moveCameraToMode(); });
+  onTap(document.getElementById('btn-roast-me'), fullRoastInspection);
+  onTap(document.getElementById('btn-horn'), () => { AudioSys.playHorn(); roastEvent('horn'); });
+  onTap(document.getElementById('btn-reset-road'), () => { S.roadX = 0; S.speed = 0; S.gear = 0; updateShifterUI(); showToast('Towed to center', '#38bdf8'); });
+  onTap(document.getElementById('stalled-banner'), toggleIgnition);
+  onTap(document.getElementById('ignition-btn'), toggleIgnition);
+  onTap(document.getElementById('handbrake-btn'), () => {
+    S.handbrake = !S.handbrake;
+    document.getElementById('handbrake-btn').classList.toggle('engaged', S.handbrake);
+    AudioSys.playClick();
+  });
+  onTap(document.getElementById('btn-voice'), (e) => {
+    S.voiceOn = !S.voiceOn; e.currentTarget.classList.toggle('active', S.voiceOn);
+    if (S.voiceOn) vikSay("Voice roasts ON!", 'chef', true);
+  });
+  onTap(document.getElementById('btn-mute'), (e) => {
+    AudioSys.muted = !AudioSys.muted; e.currentTarget.textContent = AudioSys.muted ? '🔇' : '🔊';
+  });
+  document.querySelectorAll('.food-btn').forEach(b => onTap(b, () => addFoodToGrill(b.dataset.food)));
+  onTap(document.getElementById('btn-rev-heat'), () => {
+    S.temp = Math.min(130, S.temp + 15); S.rpm = Math.min(6200, S.rpm + 2200);
+    AudioSys.playHorn(); logGrill('<b>VROOM!</b> Manifold hotter (+15°C)!');
+  });
+
+  // Gear slots click
+  document.querySelectorAll('.gear-slot').forEach(s => onTap(s, () => attemptShift(Number(s.dataset.gear))));
+
+  // Keyboard (Desktop)
+  window.addEventListener('keydown', e => {
+    if (!S.started) return; AudioSys.init();
+    const k = e.key.toLowerCase();
+    if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k) || e.key === 'Shift') e.preventDefault();
+    if (k === 'w' || e.key === 'ArrowUp') Keys.gas = true;
+    if (k === 's' || e.key === 'ArrowDown') Keys.brake = true;
+    if (k === 'a' || e.key === 'ArrowLeft') Keys.left = true;
+    if (k === 'd' || e.key === 'ArrowRight') Keys.right = true;
+    if (e.key === 'Shift' || k === 'c') Keys.clutch = true;
+    if (!e.repeat) {
+      if ('12345'.includes(k)) attemptShift(Number(k));
+      else if (k === 'r') attemptShift(-1);
+      else if (k === 'n' || k === '0') attemptShift(0);
+      else if (k === 'e') shiftSequential(1);
+      else if (k === 'q') shiftSequential(-1);
+      else if (k === 'f') toggleIgnition();
+      else if (k === 'v') { S.camIdx = (S.camIdx + 1) % CAM_MODES.length; moveCameraToMode(); }
+      else if (k === ' ') { S.handbrake = !S.handbrake; document.getElementById('handbrake-btn').classList.toggle('engaged', S.handbrake); }
+      else if (k === 'g') setMode(S.mode === 'garage' ? 'drive' : 'garage');
+      else if (k === 'b') setMode(S.mode === 'bbq' ? 'drive' : 'bbq');
+      else if (k === 'escape') setMode('drive');
+      else if (k === 'h') { AudioSys.playHorn(); roastEvent('horn'); }
+      else if (k === 'm') { AudioSys.muted = !AudioSys.muted; document.getElementById('btn-mute').textContent = AudioSys.muted ? '🔇' : '🔊'; }
+    }
+  });
+  window.addEventListener('keyup', e => {
+    const k = e.key.toLowerCase();
+    if (k === 'w' || e.key === 'ArrowUp') Keys.gas = false;
+    if (k === 's' || e.key === 'ArrowDown') Keys.brake = false;
+    if (k === 'a' || e.key === 'ArrowLeft') Keys.left = false;
+    if (k === 'd' || e.key === 'ArrowRight') Keys.right = false;
+    if (e.key === 'Shift' || k === 'c') Keys.clutch = false;
+  });
+
+  // Desktop steering wheel drag
+  let wheelDragging = false, wheelStartX = 0;
+  document.getElementById('wheel-wrap').addEventListener('mousedown', e => {
+    e.preventDefault(); wheelDragging = true; wheelStartX = e.clientX - S.steer * 85;
+  });
+  window.addEventListener('mousemove', e => {
+    if (wheelDragging) S.steer = Math.max(-1, Math.min(1, (e.clientX - wheelStartX) / 85));
+  });
+  window.addEventListener('mouseup', () => { wheelDragging = false; });
+
+  // Start Preset Buttons (REAL <button> tags — 100% iPhone responsive!)
+  document.querySelectorAll('.preset-card').forEach(card => {
+    onTap(card, () => {
+      S.preset = card.dataset.preset;
+      if (S.preset === 'fresh') {
+        S.cash = 180; Object.keys(S.parts).forEach(k => S.parts[k] = 96 + Math.floor(Math.random() * 5)); S.temp = 74;
+        vikSay("Fresh car! Hold CLU, tap ▲ to 1st, hold GAS & release CLU!", 'neutral', true);
+      } else if (S.preset === 'rust') {
+        S.cash = 95; S.parts = { clutch: 66, gearbox: 74, engine: 70, radiator: 60, battery: 72, oil: 58, brakes: 76, tires: 68 }; S.temp = 88;
+        vikSay("Rust bucket ready! Tap REPAIR or GRILL steaks for cash!", 'chef', true);
+      } else {
+        S.cash = 65; S.parts = { clutch: 56, gearbox: 62, engine: 60, radiator: 52, battery: 64, oil: 48, brakes: 64, tires: 58 }; S.temp = 96; S.roastCooldown = 1400;
+        vikSay("Brutal roast mode! Don't stall my car.", 'angry', true);
+      }
+      S.started = true; S.engineOn = true; S.rpm = 920;
+      document.getElementById('start-modal').style.display = 'none';
+      resize(); updateShifterUI(); moveCameraToMode();
+      showToast('IDLING — HOLD CLU & TAP ▲!', '#22c55e');
+    });
+  });
+
+  let lastT = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+    if (S.started) updatePhysics(dt);
+    else {
+      const t = now * 0.00035;
+      camera.position.set(Math.sin(t) * 6.8, 2.8, Math.cos(t) * 6.8 - 0.5);
+      camera.lookAt(0, 0.9, -0.3);
+    }
+    renderer.render(scene, camera);
+    renderGauges();
+    requestAnimationFrame(loop);
+  }
+
+  renderVikFace('neutral');
+  resize();
+  updateShifterUI();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
+```
+
+### iPhone-да міндетті түрде тексер:
+* **Telegram / WhatsApp / Файлы ішінен тікелей `.html` ашпа** — iOS онда кнопкаларды (JavaScript-ті) өшіріп тастайды!
+* Кодты **`index.html`** деп сақтап, **[app.netlify.com/drop](https://app.netlify.com/drop)** (немесе GitHub Pages) арқылы **сілтеме** жасап, iPhone-да **Safari**-мен аш.
+* Егер қандай да бір қате шықса, енді экранның ортасында қызыл хабарлама болып бірден көрінеді.
